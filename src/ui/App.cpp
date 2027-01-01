@@ -599,7 +599,7 @@ void App::clearObject() {
 
 QStringList App::modelRoots() const {
     const QString exe = QCoreApplication::applicationDirPath();
-    QStringList r{settings.value("dataDir").toString() + "/models", exe + "/models", exe + "/../models", QDir::currentPath() + "/models"};
+    QStringList r{settings.value("dataDir").toString() + "/models", exe + "/models", exe + "/../models", exe + "/../Resources/models", QDir::currentPath() + "/models"};
     if (const QString u = settings.value("modelFolder").toString(); !u.isEmpty()) r.prepend(u);
     return r;
 }
@@ -610,6 +610,8 @@ AiOptions App::aiOptions(bool classic) const {
     if (!classic) {
         for (auto& m : models)
             if (m.dir == want) o.modelDir = m.dir;
+        for (auto& m : models)  // an AppImage has its own model in another place on every start
+            if (o.modelDir.isEmpty() && QFileInfo(m.dir).fileName() == QFileInfo(want).fileName()) o.modelDir = m.dir;
         if (o.modelDir.isEmpty() && !models.isEmpty()) o.modelDir = models.first().dir;
     }
     o.provider = settings.value("provider", "Auto").toString();

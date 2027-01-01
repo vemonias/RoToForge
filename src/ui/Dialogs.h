@@ -2,7 +2,9 @@
 #include <QAction>
 #include <QDialog>
 #include "ui/App.h"
-class QComboBox; class QSpinBox; class QCheckBox; class QLineEdit; class QLabel; class QPushButton; class QKeySequenceEdit;
+#include "ui/ModelStore.h"
+#include "ui/Updater.h"
+class QComboBox; class QGridLayout; class QProgressBar; class QSpinBox; class QCheckBox; class QLineEdit; class QLabel; class QPushButton; class QKeySequenceEdit;
 
 namespace roto {
 class ExportDialog : public QDialog {
@@ -28,5 +30,28 @@ class PreferencesDialog : public QDialog {
     Q_OBJECT
 public:
     PreferencesDialog(App& app, const QList<QAction*>& actions, QWidget* parent = nullptr);
+};
+
+// Shows what is new, and downloads it when asked.
+class UpdateDialog : public QDialog {
+    Q_OBJECT
+public:
+    explicit UpdateDialog(Updater& updater, QWidget* parent = nullptr);
+    QString file;  // the finished download
+};
+
+// Lists the AI models that can be downloaded.
+class ModelsDialog : public QDialog {
+    Q_OBJECT
+public:
+    explicit ModelsDialog(ModelStore& store, QWidget* parent = nullptr);
+    QString added;  // folder of the last model installed
+private:
+    void fill();
+    ModelStore& m_store;
+    QGridLayout* m_grid;
+    QLabel* m_state;
+    QProgressBar* m_bar;
+    QPushButton* m_cancel;
 };
 }  // namespace roto

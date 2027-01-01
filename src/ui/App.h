@@ -102,6 +102,7 @@ public:
     const QMap<int, QString>& suspects(const QString& layerId) const;  // frames to check, with the reason
     void stepSuspect(int direction);
     QStringList modelRoots() const;
+    AiOptions aiOptions(bool classic) const;
     void applyAiSettings();
 
     // ---- splines and layers ----
@@ -149,7 +150,6 @@ private:
     void startCheck();
     void startOpinion();
     void cancelOpinion();
-    AiOptions aiOptions(bool classic) const;
     void onMask(const QString& clip, const QString& layer, int frame, const MaskPtr& m, quint64 hash, int gen, bool interactive);
     void follow(int frame);  // moves the playhead along with tracking until the user moves it
     bool requireLayer(const Layer*& l, const char* what);

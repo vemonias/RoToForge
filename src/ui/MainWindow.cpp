@@ -8,6 +8,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QLabel>
@@ -24,6 +25,7 @@
 #include "ui/Panels.h"
 #include "ui/Theme.h"
 #include "ui/Timeline.h"
+#include "ui/Updater.h"
 #include "ui/Viewer.h"
 
 namespace roto {
@@ -297,6 +299,7 @@ void MainWindow::buildActions() {
     tools(advanced, "Advanced", m_advancedTools);
 
     auto* help = menuBar()->addMenu("&Help");
+    help->addAction("Check for updates...", this, [this] { lookForUpdate(true); });
     help->addAction("About RotoForge", this, [this] {
         QMessageBox::about(this, "RotoForge", QString("<b>RotoForge %1</b><p>AI engine: %2 on %3<br>Display: %4</p>").arg(QCoreApplication::applicationVersion(), m_app.ai.backendName(), m_app.ai.device(), m_viewer->glRenderer()));
     });
@@ -530,6 +533,28 @@ void MainWindow::startExport() {
     emit m_app.progress("Exporting", 0, s.last - s.first + 1, {});
     m_app.exporter.start(*m_app.doc.clip(), s, m_app.settings.value("hwDecode", true).toBool());
 }
+void MainWindow::setUpdater(Updater* u) {
+    m_updater = u;
+    connect(u, &Updater::found, this, [this] {
+        if (!std::exchange(m_askedForUpdate, false) && QApplication::activeModalWidget()) return;  // do not interrupt; tomorrow is soon enough
+        UpdateDialog d(*m_updater, this);
+        if (d.exec() != QDialog::Accepted || d.file.isEmpty()) return;
+        update = d.file;
+        if (!close()) update.clear();  // the user chose to stay
+    });
+    // While the dialog is open it shows download errors itself, and nothing is being checked.
+    connect(u, &Updater::upToDate, this, [this] { if (std::exchange(m_askedForUpdate, false)) QMessageBox::information(this, "Update", "You have the newest version, " + QCoreApplication::applicationVersion() + "."); });
+    connect(u, &Updater::failed, this, [this](QString why) { if (std::exchange(m_askedForUpdate, false)) QMessageBox::information(this, "Update", why); });
+    const qint64 now = QDateTime::currentSecsSinceEpoch(), last = m_app.settings.value("lastUpdateCheck").toLongLong();
+    if (m_app.settings.value("checkUpdates", true).toBool() && (now - last > 86400 || now < last)) lookForUpdate(false);
+}
+void MainWindow::lookForUpdate(bool asked) {
+    if (!m_updater) return;
+    m_askedForUpdate = asked;
+    m_app.settings.setValue("lastUpdateCheck", QDateTime::currentSecsSinceEpoch());
+    m_updater->check();
+}
+
 void MainWindow::closeEvent(QCloseEvent* e) {
     if (m_app.exporter.isRunning() && QMessageBox::question(this, "Export running", "An export is still running. Stop it and quit?") != QMessageBox::Yes) return e->ignore();
     if (!confirmDiscard()) return e->ignore();

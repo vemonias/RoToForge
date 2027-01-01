@@ -9,6 +9,9 @@
 #include "project/ProjectFile.h"
 #include "project/Recovery.h"
 #include "track/Tracker.h"
+#include "HttpServer.h"
+#include "ui/ModelStore.h"
+#include "ui/Updater.h"
 using namespace roto;
 
 static double area(const cv::Mat& m) { return cv::sum(m)[0]; }
@@ -365,6 +368,120 @@ private slots:
         QCOMPARE(a.at<float>(20, 20), 1.f);
         QCOMPARE(a.at<float>(3, 3), 0.f);
         QVERIFY(a.at<float>(9, 15) > 0.1f && a.at<float>(9, 15) < 0.9f);
+    }
+    void modelsAreInstalledWholeOrNotAtAll() {
+        QTemporaryDir t;
+        HttpServer web;
+        const QStringList names{"encoder.onnx", "decoder.onnx", "memory_attention.onnx", "memory_encoder.onnx", "mask_prompt.onnx", "model.json"};
+        QJsonArray assets;
+        auto add = [&](const QString& model, const QString& file, const QByteArray& body) {
+            const QString name = model + "--" + file;
+            web.pages["/" + name.toUtf8()] = body;
+            assets.append(QJsonObject{{"name", name}, {"size", body.size()}, {"browser_download_url", web.url("/" + name)},
+                                      {"digest", "sha256:" + QString::fromLatin1(QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex())}});
+        };
+        for (auto& n : names) add("sam2.1-base-plus-512", n, n == "model.json" ? QByteArray(R"({"name":"Big","backend":"sam2"})") : QByteArray(50000, 'b'));
+        for (auto& n : names) add("sam2.1-small", n, QByteArray(20, 's'));
+        add("sam2.1-large", "encoder.onnx", "not all files are there");
+        add("../sam2.1", "model.json", "a path, not a name");
+        web.pages["/models"] = QJsonDocument(QJsonObject{{"assets", assets}}).toJson();
+
+        const QString folder = t.filePath("models");
+        ModelStore s(QUrl(web.url("/models")), folder);
+        QSignalSpy listed(&s, &ModelStore::listed), done(&s, &ModelStore::installed), bad(&s, &ModelStore::failed);
+        s.list();
+        QTRY_COMPARE(listed.size(), 1);
+        QCOMPARE(s.models().size(), 2);
+        QCOMPARE(s.models()[0].name, "SAM 2.1 Small");
+        const auto m = s.models()[1];
+        QCOMPARE(m.name, "SAM 2.1 Base Plus 512");
+
+        const QByteArray good = std::exchange(web.pages["/sam2.1-base-plus-512--memory_encoder.onnx"], QByteArray(50000, 'x'));
+        s.install(m);
+        QTRY_COMPARE(bad.size(), 1);
+        QVERIFY(!s.isInstalled(m) && findModels({folder}).isEmpty());
+        web.pages["/sam2.1-base-plus-512--memory_encoder.onnx"] = good;
+        s.install(m);
+        QTRY_COMPARE(done.size(), 1);
+        QVERIFY(s.isInstalled(m));
+        QCOMPARE(findModels({folder}).size(), 1);
+        QCOMPARE(findModels({folder})[0].name, "Big");
+        QCOMPARE(QDir(s.pathOf(m)).entryList(QDir::Files).size(), 6);
+        QFile stale(s.pathOf(m) + "/stale");
+        QVERIFY(stale.open(QIODevice::WriteOnly));
+        stale.close();
+        s.install(m);  // over an older copy
+        QTRY_COMPARE(done.size(), 2);
+        QVERIFY(s.isInstalled(m) && !stale.exists());
+        QCOMPARE(QDir(t.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot), QStringList{"models"});
+        s.remove(m);
+        QVERIFY(!s.isInstalled(m) && findModels({folder}).isEmpty());
+    }
+    void downloadReplacesOrLeavesAlone() {
+        QTemporaryDir t;
+        HttpServer web;
+        web.pages["/f"] = "new";
+        const QString sha = QCryptographicHash::hash("new", QCryptographicHash::Sha256).toHex(), path = t.filePath("f");
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly) && f.write("old") == 3);
+        f.close();
+        Download d;
+        QSignalSpy saved(&d, &Download::saved), bad(&d, &Download::failed);
+        d.save(QUrl(web.url("/f")), path, sha);
+        QTRY_COMPARE(saved.size(), 1);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), QByteArray("new"));
+        f.close();
+        QVERIFY(QDir().mkpath(t.filePath("taken/inside")));  // a folder is in the way, so the last step fails
+        d.save(QUrl(web.url("/f")), t.filePath("taken"), sha);
+        QTRY_COMPARE(bad.size(), 1);
+        QCOMPARE(QDir(t.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name), (QStringList{"f", "taken"}));
+        QVERIFY(QDir(t.filePath("taken/inside")).exists());
+    }
+    void updateIsFoundAndChecked() {
+        QTemporaryDir t;
+        HttpServer web;
+        Updater u(QUrl(web.url("/latest")), "0.9.0", t.filePath("update"));
+        QSignalSpy found(&u, &Updater::found), none(&u, &Updater::upToDate), bad(&u, &Updater::failed), ready(&u, &Updater::ready);
+        u.check();  // nothing published
+        QTRY_COMPARE(bad.size(), 1);
+
+        const QByteArray package(300000, 'x'), sha = QCryptographicHash::hash(package, QCryptographicHash::Sha256).toHex();
+        for (const char* v : {"0.9.0", "0.8.9", "0.9"}) {
+            web.release(v, package, sha, Updater::packageSuffix());
+            none.clear();
+            u.check();
+            QTRY_COMPARE(none.size(), 1);
+        }
+        QCOMPARE(found.size(), 0);
+
+        web.release("0.10.0", package, sha, Updater::packageSuffix());  // a later version, though earlier in the alphabet
+        u.check();
+        QTRY_COMPARE(found.size(), 1);
+        QCOMPARE(u.release().version, "0.10.0");
+        u.download();
+        QTRY_COMPARE(ready.size(), 1);
+        QFile f(ready[0][0].toString());
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), package);
+        f.close();
+        QVERIFY(!Updater::install(f.fileName(), false).isEmpty());  // a test program is no installed package
+
+        web.pages["/package"] = QByteArray(300000, 'y');  // not what the release promised
+        u.download();
+        QTRY_COMPARE(bad.size(), 2);
+        QCOMPARE(ready.size(), 1);
+        QVERIFY(!QFile::exists(f.fileName() + ".part"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), package);  // the good download is still there
+
+        web.release("1.0.0", package, sha, ".zip");  // nothing for this system: only the page can be offered
+        u.check();
+        QTRY_COMPARE(found.size(), 2);
+        QVERIFY(u.release().download.isEmpty() && !u.release().page.isEmpty());
+        web.pages["/latest"] = "<html>";
+        u.check();
+        QTRY_COMPARE(bad.size(), 3);
     }
 };
 QTEST_MAIN(TestCore)

@@ -4,7 +4,7 @@
 class QActionGroup; class QComboBox; class QLabel; class QProgressBar; class QPushButton; class QToolBar; class QToolButton;
 
 namespace roto {
-class Viewer; class Timeline; class Inspector; class LayersPanel; class PerformancePanel;
+class Viewer; class Timeline; class Inspector; class LayersPanel; class PerformancePanel; class Updater;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -13,6 +13,8 @@ public:
     void importFiles(const QStringList& paths);
     void openPath(const QString& path);
     bool offerRecovery();  // true if a project was recovered
+    void setUpdater(Updater* u);  // also looks for a new version, if the last look was a day ago
+    QString update;  // downloaded package to install after the window has closed
     Viewer* viewer() const { return m_viewer; }
     Inspector* inspector() const { return m_inspector; }
 
@@ -34,8 +36,11 @@ private:
     void openDialog();
     void startExport();
     void rebuildRecent();
+    void lookForUpdate(bool asked);
 
     App& m_app;
+    Updater* m_updater = nullptr;
+    bool m_askedForUpdate = false;
     QHash<QString, QAction*> m_actions;
     QList<QAction*> m_ordered;
     Viewer* m_viewer;

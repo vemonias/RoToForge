@@ -7,6 +7,24 @@ A desktop rotoscoping application with two workflows over one set of masks:
 
 Switching between them (Tab) never changes your work. AI objects and splines live in the same layer list and combine with each other, and an AI mask can be converted to splines.
 
+## Install
+
+The installers hold everything the app needs, the AI model included.
+
+| System | File | First start |
+|---|---|---|
+| Windows 10 or 11, 64-bit | `RotoForge-…-windows-x64-setup.exe` | Run it. If Windows shows "Windows protected your PC", choose **More info**, then **Run anyway**. Start RotoForge from the Start menu. |
+| macOS 15 or newer, Apple silicon | `RotoForge-…-macos-arm64.dmg` | Drag RotoForge to Applications and open it. macOS blocks it once: go to **System Settings, Privacy & Security** and choose **Open Anyway**. |
+| Linux, 64-bit, as new as Ubuntu 24.04 | `RotoForge-…-linux-x86_64.AppImage` | `chmod +x RotoForge-*.AppImage`, then `./RotoForge-*.AppImage` |
+
+The warnings appear because the packages are not signed with a paid developer certificate.
+
+**To make them:** run the "Build and test" workflow by hand (Actions, Build and test, Run workflow) and download the `installer-…` files at the bottom of the finished run. Pushing a tag such as `v0.1.0` also puts them in a draft release; set the same version in `CMakeLists.txt` first. Each installer is tried on a clean machine with `rotoforge --self-test result.txt`.
+
+**Updates:** the installed app asks GitHub once a day whether a newer release is published, and installs it when you choose **Update now**. Help, Check for updates does the same by hand; Preferences, General turns the daily look off. Nothing about you or your work is sent. Drafts and pre-releases are not offered. **The repository must be public for this to work.** If the code stays private, publish the releases in a separate public repository and build with `-DROTO_UPDATE_REPO=owner/name`. The download is compared with the checksum GitHub publishes; without signing certificates, whoever can publish releases in that repository decides what users install.
+
+`packaging/THIRD-PARTY.md` lists the software inside. FFmpeg is included with its GPL parts (x264 and x265), which puts conditions on anyone who passes the packages on: the GPL then applies to the whole app, source code included.
+
 ## Build
 
 Needs a C++20 compiler, CMake 3.24+, Qt 6.4+, FFmpeg 6+ and OpenCV 4.6+ or 5. CMake downloads ONNX Runtime.
@@ -44,9 +62,11 @@ ONNX Runtime comes in several builds. Choose with `-DROTO_ORT_FLAVOR=`:
 
 For AMD on Linux, point `-DONNXRUNTIME_ROOT=` at a MIGraphX build of ONNX Runtime.
 
-## Install the AI model
+## Add an AI model
 
-SAM 2.1 does the object recognition. Export it once; Python is not needed afterwards.
+SAM 2.1 does the object recognition. The installers contain the fast `tiny` model at 512. Larger ones are in the app: **Preferences, AI, Get more models**. They come from the release `models` of this repository, which the "AI models" workflow makes when you run it by hand; like updates, that needs a public repository.
+
+For your own build, or a size that is not offered, export a model yourself; Python is not needed afterwards.
 
 ```bash
 pip install -r tools/requirements.txt

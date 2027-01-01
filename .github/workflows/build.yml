@@ -1,5 +1,7 @@
 # Builds the app and runs every test suite on each supported system.
 # macOS uses OpenCV 5; Linux and Windows use OpenCV 4.
+# Started by hand, or for a version tag such as v0.1.0, it also makes the installers and tries each on
+# a computer that has none of the libraries. A tag puts them in a draft release.
 name: Build and test
 on:
   push:
@@ -13,10 +15,44 @@ concurrency:  # a newer push replaces a run that is still going
 
 env:
   ROTO_REQUIRE_GL: 1  # fail, rather than skip, if the window tests find no OpenGL
+  PACKAGE: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
+  model:
+    name: AI model
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag must match the version in CMakeLists.txt
+        if: startsWith(github.ref, 'refs/tags/')  # otherwise the app would offer the same update again and again
+        run: grep -q "^project(RotoForge VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
+      - uses: actions/cache@v4
+        id: model
+        with:
+          path: models
+          key: model-tiny-512-${{ hashFiles('tools/*') }}
+      - uses: actions/setup-python@v5
+        if: steps.model.outputs.cache-hit != 'true'
+        with:
+          python-version: "3.12"
+      - name: Export
+        if: steps.model.outputs.cache-hit != 'true'
+        run: |
+          pip install --quiet --extra-index-url https://download.pytorch.org/whl/cpu -r tools/requirements.txt
+          python tools/export_sam2.py --size tiny --resolution 512
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model
+          path: models
+          retention-days: 1
+          if-no-files-found: error
+
   linux:
     name: Linux
+    needs: model
+    if: ${{ !cancelled() && needs.model.result != 'failure' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -33,9 +69,30 @@ jobs:
         env:
           OPENCV_OPENCL_DEVICE: ":CPU:"  # runs the OpenCL code without a GPU
         run: xvfb-run -a -s "-screen 0 1600x1200x24" ctest --test-dir build --output-on-failure
+      - uses: actions/download-artifact@v4
+        if: env.PACKAGE == 'true'
+        with:
+          name: model
+          path: models
+      - name: Make the installer
+        if: env.PACKAGE == 'true'
+        run: |
+          sudo apt-get install -yq qmake6 qt6-wayland file
+          version=$(sed -n 's/^project(RotoForge VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          packaging/linux.sh build models "dist/RotoForge-$version-linux-x86_64.AppImage"
+      - uses: actions/upload-artifact@v4
+        if: env.PACKAGE == 'true'
+        with:
+          name: installer-linux
+          path: dist/*
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
 
   macos:
     name: macOS
+    needs: model
+    if: ${{ !cancelled() && needs.model.result != 'failure' }}
     runs-on: macos-15
     timeout-minutes: 40
     steps:
@@ -53,9 +110,29 @@ jobs:
         run: cmake --build build --target all bench
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - uses: actions/download-artifact@v4
+        if: env.PACKAGE == 'true'
+        with:
+          name: model
+          path: models
+      - name: Make the installer
+        if: env.PACKAGE == 'true'
+        run: |
+          version=$(sed -n 's/^project(RotoForge VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          packaging/macos.sh build models "dist/RotoForge-$version-macos-arm64.dmg"
+      - uses: actions/upload-artifact@v4
+        if: env.PACKAGE == 'true'
+        with:
+          name: installer-macos
+          path: dist/*
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
 
   windows:
     name: Windows
+    needs: model
+    if: ${{ !cancelled() && needs.model.result != 'failure' }}
     runs-on: windows-2022
     timeout-minutes: 60
     defaults:
@@ -122,3 +199,111 @@ jobs:
             Get-Content ui.txt
             exit 1
           }
+      - uses: actions/download-artifact@v4
+        if: env.PACKAGE == 'true'
+        with:
+          name: model
+          path: models
+      - name: Make the installer
+        if: env.PACKAGE == 'true'
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          for /f "tokens=3" %%v in ('findstr /b "project(RotoForge" CMakeLists.txt') do pwsh -File packaging\windows.ps1 build models "%CD%\dist" %%v
+      - uses: actions/upload-artifact@v4
+        if: env.PACKAGE == 'true'
+        with:
+          name: installer-windows
+          path: dist/*
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+
+  try:
+    name: Install on ${{ matrix.os }}
+    needs: [linux, macos, windows]
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, runner: ubuntu-24.04 }
+          - { os: macos, runner: macos-15 }
+          - { os: windows, runner: windows-2022 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-${{ matrix.os }}
+      - name: Linux
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends xvfb libgl1-mesa-dri libegl1 libgl1
+          chmod +x *.AppImage
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          cp *.AppImage installed  # then let it update itself to the same package, after changing it
+          echo extra >> installed
+          xvfb-run -a -s "-screen 0 1600x1200x24" python3 packaging/try-update.py *.AppImage ./installed
+          cmp *.AppImage installed
+          xvfb-run -a -s "-screen 0 1600x1200x24" ./installed --self-test result.txt || code=$?
+          cat result.txt
+          exit ${code:-0}
+      - name: macOS
+        if: matrix.os == 'macos'
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/dmg *.dmg
+          cp -R /tmp/dmg/RotoForge.app /Applications/
+          hdiutil detach /tmp/dmg
+          rm /Applications/RotoForge.app/Contents/Resources/icon.icns  # the update must bring it back
+          python3 packaging/try-update.py *.dmg /Applications/RotoForge.app/Contents/MacOS/rotoforge
+          test -f /Applications/RotoForge.app/Contents/Resources/icon.icns
+          ls -d /Applications/RotoForge*
+          /Applications/RotoForge.app/Contents/MacOS/rotoforge --self-test result.txt || code=$?
+          cat result.txt
+          exit ${code:-0}
+      - name: Windows
+        if: matrix.os == 'windows'
+        shell: pwsh
+        env:
+          QT_OPENGL: software
+          MESA_GL_VERSION_OVERRIDE: 3.3COMPAT
+          MESA_GLSL_VERSION_OVERRIDE: 330
+        run: |
+          $setup = (Get-Item *-setup.exe).FullName
+          Start-Process -Wait $setup '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/LOG=$PWD\setup.log"
+          $app = "$env:LOCALAPPDATA\Programs\RotoForge"
+          if (-not (Test-Path "$app\rotoforge.exe")) { Get-Content setup.log; exit 1 }
+          $python = (Get-Command python).Source
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item "$app\THIRD-PARTY.md"  # the update must bring it back
+          & $python packaging\try-update.py $setup "$app\rotoforge.exe"
+          if ($LASTEXITCODE) { exit 1 }
+          for ($i = 0; $i -lt 120 -and (-not (Test-Path "$app\THIRD-PARTY.md") -or (Get-Process *setup* -ErrorAction Ignore)); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path "$app\THIRD-PARTY.md")) { 'The update did not install'; exit 1 }
+          $p = Start-Process -PassThru "$app\rotoforge.exe" '--self-test', "$PWD\result.txt"
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); 'It did not finish'; exit 1 }
+          Get-Content result.txt
+          if ($p.ExitCode) { "exit code $($p.ExitCode)"; exit 1 }
+          Start-Process -Wait "$app\unins000.exe" '/VERYSILENT'
+          if (Test-Path "$app\rotoforge.exe") { 'Uninstalling left the app behind'; exit 1 }
+
+  release:
+    name: Draft release
+    needs: try
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "RotoForge $GITHUB_REF_NAME" --generate-notes RotoForge-*
+        env:
+          GH_TOKEN: ${{ github.token }}

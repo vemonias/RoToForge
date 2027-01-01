@@ -14,7 +14,7 @@ else()
   add_compile_options(-Wall -Wextra -Wno-deprecated-declarations)
 endif()
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets Svg Multimedia)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets Svg Multimedia Network)
 # OpenCV's version file rejects any other major version, so the minimum is checked here.
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs video)
 if(OpenCV_VERSION VERSION_LESS 4.5)
@@ -50,12 +50,21 @@ target_link_libraries(roto_core PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_
 file(GLOB UI_SRC CONFIGURE_DEPENDS src/ui/*.cpp src/ui/*.h)
 add_library(roto_ui STATIC ${UI_SRC})
 qt_add_resources(roto_ui icons PREFIX / BASE src/ui FILES src/ui/icons/check.svg src/ui/icons/down.svg)
-target_link_libraries(roto_ui PUBLIC roto_core Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Svg Qt6::Multimedia)
+target_link_libraries(roto_ui PUBLIC roto_core Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Svg Qt6::Multimedia Qt6::Network)
+set(ROTO_UPDATE_REPO "vemonias/experimental-rotoscope-program" CACHE STRING "GitHub repository whose published releases the app updates itself from")
+target_compile_definitions(roto_ui PRIVATE ROTO_UPDATE_REPO="${ROTO_UPDATE_REPO}")
 
 qt_add_executable(rotoforge src/app/main.cpp)
 target_link_libraries(rotoforge PRIVATE roto_ui)
-set_target_properties(rotoforge PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON)
+target_compile_definitions(rotoforge PRIVATE ROTO_VERSION="${PROJECT_VERSION}")
+qt_add_resources(rotoforge icon PREFIX / BASE packaging FILES packaging/icon.png)
+set_target_properties(rotoforge PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON
+  MACOSX_BUNDLE_BUNDLE_NAME RotoForge MACOSX_BUNDLE_GUI_IDENTIFIER io.github.vemonias.rotoforge
+  MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION} MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+  MACOSX_BUNDLE_ICON_FILE icon.icns)
 if(WIN32)
+  enable_language(RC)
+  target_sources(rotoforge PRIVATE packaging/windows.rc)
   add_custom_command(TARGET rotoforge POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
     ${ORT_RUNTIME_FILES} $<TARGET_FILE_DIR:rotoforge>)
 endif()

@@ -181,9 +181,9 @@ public:
         m_maxMem = std::clamp(o.memoryFrames, 1, j["num_maskmem"].toInt(7));
         m_maxPtr = j["max_object_pointers"].toInt(16);
         for (int i = 0; i < 3; ++i) mean[i] = float(j["mean"][i].toDouble()), sd[i] = float(j["std"][i].toDouble());
-        // Identifies this export, so replacing the model never reuses old features.
+        // Identifies this export, so replacing the model never reuses old features. Not by folder: an AppImage has a new one on every start.
         const QFileInfo enc(m_dir + "/encoder.onnx");
-        m_modelKey = m_dir + QString::number(enc.size()) + enc.lastModified().toString(Qt::ISODate);
+        m_modelKey = m_name + "|" + QString::number(S) + "|" + QString::number(enc.size()) + enc.lastModified().toString(Qt::ISODate);
 
         QStringList tryOrder;
         if (o.provider == "Auto") tryOrder = availableProviders();

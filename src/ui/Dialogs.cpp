@@ -7,17 +7,21 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QKeySequenceEdit>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSet>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTextBrowser>
+#include <QTimer>
 #include <QUrl>
 #include "ui/Widgets.h"
 
@@ -215,9 +219,21 @@ PreferencesDialog::PreferencesDialog(App& a, const QList<QAction*>& actions, QWi
 
     auto* ai = page("AI");
     auto* model = new QComboBox;
-    for (auto& m : findModels(a.modelRoots())) model->addItem(m.name, m.dir);
-    model->addItem("Classic (colour and motion, no model)", "classic");
-    model->setCurrentIndex(std::max(0, model->findData(a.settings.value("model").toString())));
+    auto listModels = [&a, model](const QString& choose) {
+        model->clear();
+        for (auto& m : findModels(a.modelRoots())) model->addItem(m.name, m.dir);
+        model->addItem("Classic (colour and motion, no model)", "classic");
+        model->setCurrentIndex(std::max(0, model->findData(choose)));
+    };
+    listModels(a.settings.value("model").toString() == "classic" ? "classic" : a.aiOptions(false).modelDir);
+    auto* more = new QPushButton("Get more models...");
+    connect(more, &QPushButton::clicked, this, [this, &a, model, listModels] {
+        const QString before = model->currentData().toString();
+        ModelStore store(ModelStore::defaultUrl(), a.settings.value("dataDir").toString() + "/models");
+        ModelsDialog d(store, this);
+        d.exec();
+        listModels(d.added.isEmpty() || !QFile::exists(d.added) ? before : d.added);
+    });
     auto* provider = new QComboBox;
     provider->addItem("Auto");
     provider->addItems(availableProviders());
@@ -227,10 +243,11 @@ PreferencesDialog::PreferencesDialog(App& a, const QList<QAction*>& actions, QWi
     auto* folder = new QLineEdit(a.settings.value("modelFolder").toString());
     folder->setPlaceholderText("Optional extra folder to look for models in");
     ai->addRow("Model", model);
+    ai->addRow("", more);
     ai->addRow("Run on", provider);
     ai->addRow("Tracking memory", memory);
     ai->addRow("Model folder", folder);
-    if (model->count() == 1) ai->addRow(dimLabel("No SAM 2 model is installed. Run tools/export_sam2.py once to add one; the README explains how. Until then the classic engine is used, which follows colour and motion but does not recognise objects."));
+    if (model->count() == 1) ai->addRow(dimLabel("No SAM 2 model is installed. Until you get one, the classic engine is used. It follows colour and motion but does not recognise objects."));
 
     auto* perf = page("Performance");
     auto *fc = spin("frameCacheMB", 2048, 128, 262144, " MB"), *mc = spin("matteCacheMB", 1024, 64, 65536, " MB"), *ac = spin("aiCacheMB", 1024, 64, 65536, " MB"), *dc = spin("diskCacheGB", 20, 1, 2000, " GB");
@@ -255,7 +272,9 @@ PreferencesDialog::PreferencesDialog(App& a, const QList<QAction*>& actions, QWi
     auto* as = spin("autosaveSeconds", 60, 0, 3600, " s");
     as->setSpecialValueText("Off");
     gen->addRow("Autosave every", as);
+    auto* updates = check("checkUpdates", true, "Look for a new version once a day");
     gen->addRow(dimLabel("Autosave writes a separate recovery file. Your project file changes only when you save."));
+    gen->addRow("", updates);
 
     auto* keys = new QTableWidget(actions.size(), 2);
     keys->setHorizontalHeaderLabels({"Command", "Shortcut"});
@@ -300,11 +319,137 @@ PreferencesDialog::PreferencesDialog(App& a, const QList<QAction*>& actions, QWi
         s.setValue("modelFolder", folder->text());
         s.setValue("cacheDir", dir->text());
         for (auto* x : {memory, fc, mc, ac, dc, as}) s.setValue(x->objectName(), x->value());
-        for (auto* x : {hw, disk, cl}) s.setValue(x->objectName(), x->isChecked());
+        for (auto* x : {hw, disk, cl, updates}) s.setValue(x->objectName(), x->isChecked());
         a.recovery->setInterval(as->value());
         MaskRenderer::setUseOpenCL(cl->isChecked());
         if (aiState() != before) a.applyAiSettings();  // reloading a model is slow, so only when needed
         accept();
     });
+}
+
+UpdateDialog::UpdateDialog(Updater& u, QWidget* p) : QDialog(p) {
+    const auto& r = u.release();
+    const bool can = !r.download.isEmpty() && !Updater::installedPackage().isEmpty();
+    setWindowTitle("Update");
+    resize(520, 360);
+    auto* v = new QVBoxLayout(this);
+    v->addWidget(new QLabel(QString("<b>RotoForge %1 is available.</b> You have %2.").arg(r.version.toHtmlEscaped(), QCoreApplication::applicationVersion())));
+    auto* notes = new QTextBrowser;
+    notes->setOpenExternalLinks(true);
+    notes->setMarkdown(r.notes);
+    v->addWidget(notes, 1);
+    auto* state = new QLabel(can ? "The app closes, installs the new version and opens again. It asks first if anything is unsaved." : "This copy cannot update itself. Download the new version from the release page.");
+    state->setWordWrap(true);
+    v->addWidget(state);
+    auto* bar = new QProgressBar;
+    bar->hide();
+    v->addWidget(bar);
+    auto* bb = new QDialogButtonBox;
+    auto* go = bb->addButton(can ? "Update now" : "Open release page", QDialogButtonBox::ActionRole);
+    auto* later = bb->addButton("Later", QDialogButtonBox::RejectRole);
+    go->setDefault(true);
+    v->addWidget(bb);
+    connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(go, &QPushButton::clicked, this, [=, this, &u] {
+        if (!can) {
+            QDesktopServices::openUrl(u.release().page);
+            return accept();
+        }
+        go->setEnabled(false);
+        later->setText("Cancel");
+        state->setText("Downloading...");
+        bar->setRange(0, 0);
+        bar->show();
+        u.download();
+    });
+    connect(&u, &Updater::progress, this, [=](qint64 done, qint64 total) {
+        if (total <= 0) return;
+        bar->setRange(0, 1000);
+        bar->setValue(int(done * 1000 / total));
+    });
+    connect(&u, &Updater::failed, this, [=](QString why) {
+        state->setText(why);
+        bar->hide();
+        later->setText("Later");
+        go->setEnabled(true);
+    });
+    connect(&u, &Updater::ready, this, [this](QString f) {
+        file = f;
+        accept();
+    });
+    connect(this, &QDialog::rejected, &u, &Updater::cancel);
+}
+
+ModelsDialog::ModelsDialog(ModelStore& s, QWidget* p) : QDialog(p), m_store(s) {
+    setWindowTitle("AI models");
+    setMinimumWidth(480);
+    auto* v = new QVBoxLayout(this);
+    v->addWidget(dimLabel("Larger models usually follow difficult objects better and are slower. Models at 512 are for computers without a GPU. Models at 1024 give finer edges and take several times as long."));
+    m_grid = new QGridLayout;
+    m_grid->setColumnStretch(0, 1);
+    v->addLayout(m_grid);
+    m_state = new QLabel("Looking for models...");
+    m_state->setWordWrap(true);
+    v->addWidget(m_state);
+    m_bar = new QProgressBar;
+    m_bar->hide();
+    v->addWidget(m_bar);
+    auto* bb = new QDialogButtonBox(QDialogButtonBox::Close);
+    m_cancel = bb->addButton("Cancel download", QDialogButtonBox::ActionRole);
+    m_cancel->hide();
+    v->addWidget(bb);
+    connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(this, &QDialog::finished, &s, &ModelStore::cancel);
+    connect(m_cancel, &QPushButton::clicked, this, [this] {
+        m_store.cancel();
+        m_state->clear();
+        fill();
+    });
+    connect(&s, &ModelStore::listed, this, [this] {
+        m_state->clear();
+        fill();
+    });
+    connect(&s, &ModelStore::progress, this, [this](qint64 done, qint64 total) { m_bar->setValue(int(done * 1000 / std::max<qint64>(1, total))); });
+    connect(&s, &ModelStore::installed, this, [this](QString dir) {
+        added = dir;
+        m_state->setText("Installed. Press OK in Preferences to use it.");
+        fill();
+    });
+    connect(&s, &ModelStore::failed, this, [this](QString why) {
+        m_store.cancel();
+        m_state->setText(why);
+        fill();
+    });
+    s.list();
+}
+void ModelsDialog::fill() {
+    while (auto* i = m_grid->takeAt(0)) {
+        if (i->widget()) i->widget()->deleteLater();  // this may be one of its own clicks
+        delete i;
+    }
+    m_bar->hide();
+    m_cancel->hide();
+    int row = 0;
+    for (auto& m : m_store.models()) {
+        const bool have = m_store.isInstalled(m);
+        auto* b = new QPushButton(have ? "Remove" : "Download");
+        m_grid->addWidget(new QLabel(m.name), row, 0);
+        m_grid->addWidget(dimLabel(QString("%1 MB").arg(m.size / 1000000)), row, 1);
+        m_grid->addWidget(b, row++, 2);
+        connect(b, &QPushButton::clicked, this, [this, m, have] {
+            if (have) {
+                m_store.remove(m);
+                return fill();
+            }
+            for (int i = 0; i < m_grid->count(); ++i) m_grid->itemAt(i)->widget()->setEnabled(false);
+            m_state->setText("Downloading " + m.name + "...");
+            m_bar->setRange(0, 1000);
+            m_bar->setValue(0);
+            m_bar->show();
+            m_cancel->show();
+            QTimer::singleShot(0, this, &QWidget::adjustSize);  // room for the progress bar
+            m_store.install(m);
+        });
+    }
 }
 }  // namespace roto
