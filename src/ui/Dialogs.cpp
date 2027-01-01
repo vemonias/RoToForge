@@ -230,13 +230,32 @@ PreferencesDialog::PreferencesDialog(App& a, const QList<QAction*>& actions, QWi
     connect(more, &QPushButton::clicked, this, [this, &a, model, listModels] {
         const QString before = model->currentData().toString();
         ModelStore store(ModelStore::defaultUrl(), a.settings.value("dataDir").toString() + "/models");
-        ModelsDialog d(store, this);
+        ModelsDialog d(store, "AI models", "Larger models usually follow difficult objects better and are slower. Models at 512 are for computers without a GPU. Models at 1024 give finer edges and take several times as long.", this);
         d.exec();
         listModels(d.added.isEmpty() || !QFile::exists(d.added) ? before : d.added);
     });
     auto* provider = new QComboBox;
     provider->addItem("Auto");
     provider->addItems(availableProviders());
+#ifdef ROTO_DIRECTML
+    // Only one of the two is loaded, so the other one is not among the available ones.
+    auto listCuda = [&a, provider] {
+        if (provider->findText("DirectML") < 0) provider->insertItem(1, "DirectML");
+        const int i = provider->findText("CUDA");
+        if (a.cudaDir().isEmpty()) provider->removeItem(i);
+        else if (i < 0) provider->insertItem(1, "CUDA");
+    };
+    listCuda();
+    auto* cuda = new QPushButton("NVIDIA CUDA...");
+    connect(cuda, &QPushButton::clicked, this, [this, &a, provider, listCuda] {
+        ModelStore store({ModelStore::cuda()}, a.settings.value("dataDir").toString() + "/cuda");
+        ModelsDialog d(store, "NVIDIA CUDA", "CUDA can be faster than DirectML on an NVIDIA card. It needs a GeForce GTX 16, RTX 20 or newer with a driver of version 580 or newer, and 1.3 GB of disk space. "
+                       "The files come directly from Microsoft and NVIDIA; by downloading them you accept <a href=\"https://docs.nvidia.com/cuda/eula/index.html\">NVIDIA's license</a>.", this);
+        d.exec();
+        listCuda();
+        if (!d.added.isEmpty() && !a.cudaDir().isEmpty()) provider->setCurrentText("CUDA");
+    });
+#endif
     provider->setCurrentText(a.settings.value("provider", "Auto").toString());
     auto* memory = spin("memoryFrames", 7, 1, 7, " frames");
     memory->setToolTip("How many past frames the model compares against. Fewer is faster; more handles hidden objects better.");
@@ -245,6 +264,9 @@ PreferencesDialog::PreferencesDialog(App& a, const QList<QAction*>& actions, QWi
     ai->addRow("Model", model);
     ai->addRow("", more);
     ai->addRow("Run on", provider);
+#ifdef ROTO_DIRECTML
+    ai->addRow("", cuda);
+#endif
     ai->addRow("Tracking memory", memory);
     ai->addRow("Model folder", folder);
     if (model->count() == 1) ai->addRow(dimLabel("No SAM 2 model is installed. Until you get one, the classic engine is used. It follows colour and motion but does not recognise objects."));
@@ -323,6 +345,10 @@ PreferencesDialog::PreferencesDialog(App& a, const QList<QAction*>& actions, QWi
         a.recovery->setInterval(as->value());
         MaskRenderer::setUseOpenCL(cl->isChecked());
         if (aiState() != before) a.applyAiSettings();  // reloading a model is slow, so only when needed
+#ifdef ROTO_DIRECTML
+        if (s.value("provider").toString() != before[1] && provider->currentText() != "CPU" && (provider->currentText() == "CUDA") != usingCuda())
+            QMessageBox::information(this, "Preferences", "Restart RotoForge to run the AI on " + (provider->currentText() == "Auto" ? QString("DirectML") : provider->currentText()) + ".");
+#endif
         accept();
     });
 }
@@ -380,11 +406,13 @@ UpdateDialog::UpdateDialog(Updater& u, QWidget* p) : QDialog(p) {
     connect(this, &QDialog::rejected, &u, &Updater::cancel);
 }
 
-ModelsDialog::ModelsDialog(ModelStore& s, QWidget* p) : QDialog(p), m_store(s) {
-    setWindowTitle("AI models");
+ModelsDialog::ModelsDialog(ModelStore& s, const QString& title, const QString& about, QWidget* p) : QDialog(p), m_store(s) {
+    setWindowTitle(title);
     setMinimumWidth(480);
     auto* v = new QVBoxLayout(this);
-    v->addWidget(dimLabel("Larger models usually follow difficult objects better and are slower. Models at 512 are for computers without a GPU. Models at 1024 give finer edges and take several times as long."));
+    auto* text = dimLabel(about);
+    text->setOpenExternalLinks(true);
+    v->addWidget(text);
     m_grid = new QGridLayout;
     m_grid->setColumnStretch(0, 1);
     v->addLayout(m_grid);

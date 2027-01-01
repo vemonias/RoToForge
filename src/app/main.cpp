@@ -2,6 +2,7 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <QEventLoop>
+#include <QLibrary>
 #include <QMessageBox>
 #include <QSslSocket>
 #include <QStandardPaths>
@@ -11,11 +12,12 @@
 #include "media/VideoWriter.h"
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
+#include "ui/ModelStore.h"
 #include "ui/Updater.h"
 #include "ui/Viewer.h"
 
 // Tries every library a finished package must contain, and writes what it found to a file.
-static int selfTest(const QString& report, const QString& dir, const QString& updateUrl) {
+static int selfTest(const QString& report, const QString& dir, const QString& updateUrl, bool cuda) {
     QFile out(report);
     if (!out.open(QIODevice::WriteOnly)) return 2;
     bool ok = true;
@@ -29,6 +31,27 @@ static int selfTest(const QString& report, const QString& dir, const QString& up
         }
         out.write(QString("%1: %2\n").arg(what, r).toUtf8());
     };
+    if (cuda)  // first, because it decides which ONNX Runtime the rest uses
+        check("CUDA", [&] {
+            const auto pack = roto::ModelStore::cuda();
+            roto::ModelStore store({pack}, dir + "/cuda");
+            QEventLoop wait;
+            QString error;
+            QObject::connect(&store, &roto::ModelStore::installed, &wait, &QEventLoop::quit);
+            QObject::connect(&store, &roto::ModelStore::failed, &wait, [&](QString e) { error = e; wait.quit(); });
+            QTimer::singleShot(0, &store, [&] { store.install(pack); });
+            wait.exec();
+            if (!error.isEmpty()) throw std::runtime_error(error.toStdString());
+            if (!roto::useCuda(store.pathOf(pack))) throw std::runtime_error("ONNX Runtime did not load");
+            const auto files = QDir(store.pathOf(pack)).entryList({"*.dll"}, QDir::Files);
+            for (auto& f : files)
+                if (!QLibrary(store.pathOf(pack) + "/" + f).load()) throw std::runtime_error("did not load: " + f.toStdString());
+            roto::App core(dir);
+            auto o = core.aiOptions(false);
+            o.provider = "CUDA";
+            const auto b = roto::createBackend(o);
+            return QString("%1 libraries loaded; the AI runs on %2. %3").arg(files.size()).arg(b->device(), b->problem().simplified());
+        });
     check("OpenGL 3.3", [] { return roto::Viewer::openGlWorks() ? "yes" : throw std::runtime_error("not available"); });
     check("AI engine", [&] {
         roto::App core(dir);
@@ -93,11 +116,14 @@ int main(int argc, char** argv) {
     QCommandLineOption testUpdate("test-update", "With --self-test: also update from this address.", "url");
     testUpdate.setFlags(QCommandLineOption::HiddenFromHelp);
     p.addOption(testUpdate);
+    QCommandLineOption testCuda("test-cuda", "With --self-test: also download and load CUDA.");
+    testCuda.setFlags(QCommandLineOption::HiddenFromHelp);
+    p.addOption(testCuda);
     p.addPositionalArgument("files", "A project, or media to import.", "[files...]");
     p.process(app);
     if (p.isSet("self-test")) {
         QTemporaryDir t;
-        return selfTest(p.value("self-test"), t.path(), p.value("test-update"));
+        return selfTest(p.value("self-test"), t.path(), p.value("test-update"), p.isSet("test-cuda"));
     }
     roto::theme::apply(app);
     if (!roto::Viewer::openGlWorks()) {

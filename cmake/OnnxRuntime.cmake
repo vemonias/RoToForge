@@ -86,5 +86,6 @@ if(WIN32 AND ROTO_ORT_FLAVOR STREQUAL "directml" AND NOT ONNXRUNTIME_ROOT)
   list(APPEND ORT_RUNTIME_FILES "${_dml}/DirectML.dll")
   target_compile_definitions(onnxruntime_ext INTERFACE ROTO_DIRECTML)
   target_include_directories(onnxruntime_ext BEFORE INTERFACE "${directml_SOURCE_DIR}/include")
-  target_link_libraries(onnxruntime_ext INTERFACE "${_dml}/DirectML.lib" d3d12 dxgi)
+  target_link_libraries(onnxruntime_ext INTERFACE "${_dml}/DirectML.lib" d3d12 dxgi delayimp)
+  target_link_options(onnxruntime_ext INTERFACE /DELAYLOAD:onnxruntime.dll)  # see src/ai/Cuda.cpp
 endif()

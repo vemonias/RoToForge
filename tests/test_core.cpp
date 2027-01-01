@@ -417,6 +417,32 @@ private slots:
         s.remove(m);
         QVERIFY(!s.isInstalled(m) && findModels({folder}).isEmpty());
     }
+    void archivesAreUnpacked() {
+#ifdef Q_OS_LINUX
+        if (QStandardPaths::findExecutable("bsdtar").isEmpty()) QSKIP("Needs bsdtar; the app does this only on Windows");
+#endif
+        // a/b/one.dll, a/b/two.dll, a/b/two.lib and a/c/three.dll
+        const QByteArray zip = QByteArray::fromBase64("UEsDBBQAAAAAAAAAIQCjYeWKCwAAAAsAAAALAAAAYS9iL29uZS5kbGxhL2Ivb25lLmRsbFBLAwQUAAAAAAAAACEAZeJVgQsAAAALAAAACwAAAGEvYi90d28uZGxsYS9iL3R3by5kbGxQSwMEFAAAAAAAAAAhAJ9qiRULAAAACwAAAAsAAABhL2IvdHdvLmxpYmEvYi90d28ubGliUEsDBBQAAAAAAAAAIQCclfafDQAAAA0AAAANAAAAYS9jL3RocmVlLmRsbGEvYy90aHJlZS5kbGxQSwECFAMUAAAAAAAAACEAo2HligsAAAALAAAACwAAAAAAAAAAAAAAgAEAAAAAYS9iL29uZS5kbGxQSwECFAMUAAAAAAAAACEAZeJVgQsAAAALAAAACwAAAAAAAAAAAAAAgAE0AAAAYS9iL3R3by5kbGxQSwECFAMUAAAAAAAAACEAn2qJFQsAAAALAAAACwAAAAAAAAAAAAAAgAFoAAAAYS9iL3R3by5saWJQSwECFAMUAAAAAAAAACEAnJX2nw0AAAANAAAADQAAAAAAAAAAAAAAgAGcAAAAYS9jL3RocmVlLmRsbFBLBQYAAAAABAAEAOYAAADUAAAAAAA=");
+        QTemporaryDir t;
+        HttpServer web;
+        web.pages["/zip"] = zip;
+        web.pages["/bad"] = "no archive";
+        auto sha = [](const QByteArray& b) { return QString::fromLatin1(QCryptographicHash::hash(b, QCryptographicHash::Sha256).toHex()); };
+        ModelStore::Model m{"pack", "Pack", zip.size(), {{"p.zip", sha(zip), QUrl(web.url("/zip")), zip.size(), {"a/b/*.dll"}, 2}}};
+        ModelStore s({m}, t.filePath("packs"));
+        QSignalSpy done(&s, &ModelStore::installed), bad(&s, &ModelStore::failed);
+        s.install(m);
+        QTRY_VERIFY(done.size() + bad.size() == 1);
+        QVERIFY2(bad.isEmpty(), bad.isEmpty() ? "" : qPrintable(bad[0][0].toString()));
+        QCOMPARE(QDir(s.pathOf(m)).entryList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name), (QStringList{"one.dll", "two.dll"}));
+        s.remove(m);
+        QVERIFY(!s.isInstalled(m));
+        m.files[0].url = QUrl(web.url("/bad"));
+        m.files[0].sha256 = sha("no archive");
+        s.install(m);
+        QTRY_COMPARE(bad.size(), 1);
+        QVERIFY(!s.isInstalled(m));
+    }
     void downloadReplacesOrLeavesAlone() {
         QTemporaryDir t;
         HttpServer web;

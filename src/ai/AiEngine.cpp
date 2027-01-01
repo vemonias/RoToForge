@@ -72,6 +72,7 @@ void AiEngine::cancelTrack(quint64 id) {
 }
 QString AiEngine::backendName() const { std::lock_guard g(m); return m_name; }
 QString AiEngine::device() const { std::lock_guard g(m); return m_device; }
+QString AiEngine::problem() const { std::lock_guard g(m); return m_problem; }
 
 CachedReader& AiEngine::reader(const MediaInfo& mi) {
     if (!m_reader || m_reader->info().cacheKey() != mi.cacheKey()) m_reader = std::make_unique<CachedReader>(mi, m_frames, m_hw);
@@ -275,6 +276,7 @@ void AiEngine::loop() {
                 std::lock_guard g(m);
                 m_name = m_backend->name();
                 m_device = m_backend->device();
+                m_problem = m_backend->problem();
             }
             emit modelChanged(m_backend->name(), m_backend->device(), err);
             continue;

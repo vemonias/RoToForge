@@ -245,7 +245,7 @@ jobs:
           - { os: macos, runner: macos-15 }
           - { os: windows, runner: windows-2022 }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       PYTHONUTF8: 1
     steps:
@@ -299,6 +299,11 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           for ($i = 0; $i -lt 120 -and (-not (Test-Path "$app\THIRD-PARTY.md") -or (Get-Process *setup* -ErrorAction Ignore)); $i++) { Start-Sleep 1 }
           if (-not (Test-Path "$app\THIRD-PARTY.md")) { 'The update did not install'; exit 1 }
+          # CUDA cannot run without an NVIDIA card, but it can be downloaded, unpacked and loaded.
+          $p = Start-Process -PassThru "$app\rotoforge.exe" '--self-test', "$PWD\cuda.txt", '--test-cuda'
+          if (-not $p.WaitForExit(480000)) { $p.Kill(); 'The CUDA test did not finish'; exit 1 }
+          Get-Content cuda.txt
+          if ($p.ExitCode) { exit 1 }
           $p = Start-Process -PassThru "$app\rotoforge.exe" '--self-test', "$PWD\result.txt"
           if (-not $p.WaitForExit(120000)) { $p.Kill(); 'It did not finish'; exit 1 }
           Get-Content result.txt

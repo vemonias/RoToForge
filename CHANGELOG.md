@@ -5,6 +5,8 @@ Write a section here before you tag a version. The release shows it, and so does
 ## 0.1.1
 
 - **The AI uses your graphics card on Windows.** Any DirectX 12 card works: NVIDIA, AMD or Intel. If the card cannot run the model, the app uses the processor as before. Preferences, AI, Run on shows and changes this.
+- **CUDA for NVIDIA cards.** Preferences, AI, NVIDIA CUDA downloads it (about 950 MB) from Microsoft and NVIDIA. It can be faster than DirectML. It needs a GeForce GTX 16, RTX 20 or newer.
+- **The reason is shown** when the card you chose cannot be used.
 
 Not tested yet on a real graphics card. If tracking fails or a mask looks wrong, set **Run on** to CPU. On Linux the AI still runs on the processor.
 

@@ -476,6 +476,9 @@ Inspector::Inspector(App& a, QWidget* p) : QScrollArea(p), m_app(a) {
         if (!err.isEmpty()) m_aiInfo->setText(QString("%1. The selected model failed to load: %2").arg(n, err));
         else if (findModels(m_app.modelRoots()).isEmpty()) m_aiInfo->setText(n + ". Get a SAM 2 model in Preferences, AI, for real object recognition.");
         else m_aiInfo->setText(QString("%1 on %2").arg(n, d));
+        const QString why = m_app.ai.problem();
+        m_aiInfo->setToolTip(why);
+        if (!why.isEmpty() && m_app.aiOptions(false).provider != "Auto") m_aiInfo->setText(m_aiInfo->text() + ". " + why.trimmed());
     };
     connect(&a.ai, &AiEngine::modelChanged, this, info);
     if (!a.ai.backendName().isEmpty()) info(a.ai.backendName(), a.ai.device(), {});  // it may have loaded already

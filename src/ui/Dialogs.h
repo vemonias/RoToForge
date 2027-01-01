@@ -44,7 +44,7 @@ public:
 class ModelsDialog : public QDialog {
     Q_OBJECT
 public:
-    explicit ModelsDialog(ModelStore& store, QWidget* parent = nullptr);
+    ModelsDialog(ModelStore& store, const QString& title, const QString& about, QWidget* parent = nullptr);
     QString added;  // folder of the last model installed
 private:
     void fill();

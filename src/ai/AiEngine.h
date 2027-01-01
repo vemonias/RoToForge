@@ -42,6 +42,7 @@ public:
 
     QString backendName() const;
     QString device() const;
+    QString problem() const;
     double frameMs() const { return m_ms; }
     size_t cacheBytes() const { return m_cacheBytes; }
 
@@ -77,7 +78,7 @@ private:
     std::atomic<bool> m_tracking{false}, m_hw{true};
     std::atomic<double> m_ms{0};
     std::atomic<size_t> m_cacheBytes{0};
-    QString m_name, m_device;
+    QString m_name, m_device, m_problem;
 
     // Used only on the inference thread (the reader also by its one prefetch task at a time).
     std::unique_ptr<SegmentationBackend> m_backend;
