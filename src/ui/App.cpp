@@ -92,7 +92,7 @@ App::App(const QString& dataDir, QObject* parent)
     m_correctionTimer.setInterval(500);  // lets several quick clicks settle into one update
     connect(&m_correctionTimer, &QTimer::timeout, this, &App::startCorrection);
 
-    connect(&tracker, &MotionTracker::progress, this, [this](int d, int t) { emit progress("Tracking motion", d, t, QString("Frame %1 of %2").arg(d).arg(t)); });
+    connect(&tracker, &MotionTracker::progress, this, [this](int d, int t) { if (m_motionRun) emit progress("Tracking motion", d, t, QString("Frame %1 of %2").arg(d).arg(t)); });
     connect(&tracker, &MotionTracker::finished, this, [this](QString m, quint64 run) {
         if (run != m_motionRun) return;  // cancelled, or a newer run has replaced it
         if (!m.isEmpty()) emit message(m, false);

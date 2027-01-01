@@ -222,11 +222,14 @@ private slots:
         connect(&app->tracker, &MotionTracker::transformReady, this, [&] { ++n; });
         app->trackMotion(TrackMethod::Planar, PlanarModel::Translation, N - 1);
         QTRY_VERIFY(n >= 1);
+        int shown = -1;  // length of the progress bar; 0 hides it
+        connect(app.get(), &App::progress, this, [&](QString, int, int total, QString) { shown = total; });
         QTest::qSleep(100);  // let results queue up
         if (undo) act("undo")->trigger(); else app->clearTrack();
         QTRY_VERIFY(!app->tracker.isRunning());
         QTest::qWait(50);
         QVERIFY(layer()->track.isEmpty());
+        QCOMPARE(shown, 0);
         app->setFrame(0);  // tracking had moved on
         app->trackMotion(TrackMethod::Planar, PlanarModel::Translation, N - 1);  // and a new track still works
         QTRY_COMPARE_WITH_TIMEOUT(layer()->track.size(), N, 20000);
