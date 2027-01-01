@@ -171,7 +171,7 @@ void ExportDialog::sync() {
     QStringList warn;
     const bool noAlpha = s.content == ExportContent::Foreground && !x->alpha;
     if (noAlpha) warn << "This format cannot store transparency. Choose another format, or export the matte or a coloured background instead.";
-    if (const int n = Exporter::missingFrames(*c, s.first, s.last)) warn << QString("%1 frames in this range have no AI mask yet and will be empty there. Track the object first to fill them.").arg(n);
+    if (const int n = Exporter::missingFrames(*c, s.first, s.last)) warn << QString("%1 frames in this range have no mask yet for an AI object, so it will be missing there. Track it first to fill them.").arg(n);
     m_warn->setText(warn.join("\n\n"));
     m_warn->setVisible(!warn.isEmpty());
     m_go->setEnabled(!noAlpha && !s.path.isEmpty());

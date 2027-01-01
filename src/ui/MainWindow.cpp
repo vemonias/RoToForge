@@ -198,6 +198,7 @@ void MainWindow::buildActions() {
         auto* l = x.selectedLayer();
         if (!c) return;
         if (!l || l->kind == LayerKind::Object) return x.trackObjects(dir >= 0, dir <= 0);
+        if (dir == 0) return x.trackMotionBothWays(m_inspector->method(), m_inspector->model());
         x.trackMotion(m_inspector->method(), m_inspector->model(), one ? x.frame() + dir : dir >= 0 ? c->outFrame : c->inFrame);
     };
     track->addAction(action("track", "Track", "trackboth", QKeySequence("T"), [motion] { motion(0, false); }));
@@ -385,6 +386,7 @@ void MainWindow::buildStatus() {
         m_model->setText(n + " | " + d);
         if (!e.isEmpty()) emit m_app.message("The AI model could not be loaded: " + e, true);
     });
+    if (!m_app.ai.backendName().isEmpty()) m_model->setText(m_app.ai.backendName() + " | " + m_app.ai.device());  // it may have loaded already
     connect(m_viewer, &Viewer::cursorAt, this, [this](QPointF p, QColor c, double a) {
         m_cursor->setText(QString("%1, %2   R %3 G %4 B %5   A %6").arg(int(p.x())).arg(int(p.y())).arg(c.red()).arg(c.green()).arg(c.blue()).arg(a, 0, 'f', 2));
     });
@@ -452,7 +454,7 @@ bool MainWindow::confirmDiscard() {
     const auto r = QMessageBox::question(this, "Unsaved changes", "Save changes to this project?", QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
     return r == QMessageBox::Save ? save(false) : r == QMessageBox::Discard;
 }
-void MainWindow::offerRecovery() {
+bool MainWindow::offerRecovery() {
     for (const auto& o : m_app.recovery->orphans()) {
         const QString name = o.originalPath.isEmpty() ? "an unsaved project" : QFileInfo(o.originalPath).completeBaseName();
         QMessageBox b(QMessageBox::Question, "Recover work", QString("RotoForge did not close normally. Recover %1, autosaved %2?").arg(name, o.when), QMessageBox::NoButton, this);
@@ -466,13 +468,15 @@ void MainWindow::offerRecovery() {
                 m_app.recovery->saveNow();  // this session's own recovery file exists before the old one goes
                 m_app.recovery->waitForSave();
                 Recovery::discard(o);
+                return true;
             } else {
                 QMessageBox::critical(this, "Recover work", "The recovery file could not be read: " + e);
             }
-            return;
+            return false;
         }
         if (b.clickedButton() == no) Recovery::discard(o);
     }
+    return false;
 }
 void MainWindow::startExport() {
     if (!m_app.doc.clip()) return emit m_app.message("Import a clip first", false);

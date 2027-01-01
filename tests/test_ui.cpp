@@ -174,6 +174,25 @@ private slots:
         const double o = iouAlpha(MaskRenderer::renderLayer(app->doc.clip()->layers, *layer(), N - 1, {W, H}, 1, {}), N - 1);
         QVERIFY2(o > 0.93, qPrintable(QString::number(o)));
     }
+    void trackBothWays() {
+        app->setMode(Mode::Advanced);
+        app->setFrame(12);
+        QTRY_COMPARE(app->shownFrame(), 12);
+        app->setTool(Tool::Ellipse);
+        drag(centre(12) - QPointF(R, R), centre(12) + QPointF(R, R));
+        act("track")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(layer()->track.size(), N, 20000);
+        for (int f : {0, N - 1}) QVERIFY(iouAlpha(MaskRenderer::renderLayer(app->doc.clip()->layers, *layer(), f, {W, H}, 1, {}), f) > 0.93);
+        act("undo")->trigger();  // one step removes the whole track
+        QVERIFY(layer()->track.isEmpty());
+    }
+    void idleMeansIdle() {
+        QTest::qWait(500);
+        QSignalSpy shown(app.get(), &App::presented), decoded(&app->frames, &FrameServer::frameReady);
+        QTest::qWait(500);
+        QCOMPARE(shown.size(), 0);
+        QCOMPARE(decoded.size(), 0);
+    }
     void playbackAndTimeline() {
         act("play")->trigger();
         QVERIFY(app->playing());

@@ -123,7 +123,7 @@ QPushButton#sectionHeader:hover { background: #262930; }
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QKeySequenceEdit { background: #121316; border: 1px solid #363941; border-radius: 4px; padding: 4px 6px; selection-background-color: #2f7fe0; }
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus { border-color: #4d9fff; }
 QSpinBox::up-button, QDoubleSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::down-button { width: 0; }
-QComboBox::drop-down { border: none; width: 18px; } QComboBox QAbstractItemView { background: #22242a; border: 1px solid #363941; }
+QComboBox::drop-down { border: none; width: 20px; } QComboBox::down-arrow { image: url(:/icons/down.svg); width: 12px; height: 12px; } QComboBox QAbstractItemView { background: #22242a; border: 1px solid #363941; }
 QSlider::groove:horizontal { height: 3px; background: #363941; border-radius: 1px; }
 QSlider::sub-page:horizontal { background: #4d9fff; border-radius: 1px; } QSlider::sub-page:horizontal:disabled { background: #363941; }
 QSlider::handle:horizontal { background: #e3e5ea; width: 11px; height: 11px; margin: -4px 0; border-radius: 5px; }
@@ -141,8 +141,9 @@ QProgressBar { background: #121316; border: 1px solid #363941; border-radius: 4p
 QProgressBar::chunk { background: #2f7fe0; border-radius: 3px; }
 QStatusBar { background: #1a1b1f; border-top: 1px solid #2d3037; color: #8b909c; } QStatusBar::item { border: none; }
 QScrollArea { border: none; background: #1a1b1f; } QToolTip { background: #2d3037; color: #e3e5ea; border: 1px solid #454a55; padding: 5px; }
+QDialogButtonBox { dialogbuttonbox-buttons-have-icons: 0; }
 QCheckBox::indicator { width: 14px; height: 14px; border: 1px solid #4a4e59; border-radius: 3px; background: #121316; }
-QCheckBox::indicator:checked { background: #2f7fe0; border-color: #4d9fff; } QCheckBox { spacing: 7px; }
+QCheckBox::indicator:checked { background: #2f7fe0; border-color: #4d9fff; image: url(:/icons/check.svg); } QCheckBox { spacing: 7px; }
 QLabel#dim { color: #8b909c; }
 )");
 }

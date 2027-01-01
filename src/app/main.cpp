@@ -31,8 +31,7 @@ int main(int argc, char** argv) {
     roto::MainWindow w(core);
     w.show();
     QTimer::singleShot(0, &w, [&] {
-        w.offerRecovery();
-        if (!p.positionalArguments().isEmpty()) w.importFiles(p.positionalArguments());
+        if (!w.offerRecovery() && !p.positionalArguments().isEmpty()) w.importFiles(p.positionalArguments());
     });
     return app.exec();
 }

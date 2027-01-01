@@ -339,14 +339,11 @@ Inspector::Inspector(App& a, QWidget* p) : QScrollArea(p), m_app(a) {
         if (!c) return;
         const Layer* l = m_app.selectedLayer();
         if (m_app.mode() == Mode::Simple || (l && l->kind == LayerKind::Object)) return m_app.trackObjects(dir >= 0, dir <= 0);
+        if (dir == 0) return m_app.trackMotionBothWays(method(), model());
         m_app.trackMotion(method(), model(), one ? m_app.frame() + dir : dir > 0 ? c->outFrame : c->inFrame);
     };
     tb->addWidget(button("trackback", "", "Track backward (Shift+T)", [go] { go(-1, false); }));
-    auto* both = button("trackboth", "Track", "Track forward and backward (T)", [go, this] {
-        const Layer* l = m_app.selectedLayer();
-        const bool object = m_app.mode() == Mode::Simple || (l && l->kind == LayerKind::Object);
-        go(object ? 0 : 1, false);
-    });
+    auto* both = button("trackboth", "Track", "Track forward and backward (T)", [go] { go(0, false); });
     both->setProperty("primary", true);
     tb->addWidget(both, 1);
     tb->addWidget(button("trackfwd", "", "Track forward (Ctrl+T)", [go] { go(1, false); }));
@@ -461,9 +458,13 @@ Inspector::Inspector(App& a, QWidget* p) : QScrollArea(p), m_app(a) {
     connect(&a, &App::viewChanged, this, [this] { m_brush->setValue(m_app.brushRadius); });
     connect(&a.doc, &Document::layersChanged, this, &Inspector::sync);
     connect(&a.doc, &Document::frameDataChanged, this, &Inspector::sync);
-    connect(&a.ai, &AiEngine::modelChanged, this, [this](QString n, QString d, QString err) {
-        m_aiInfo->setText(err.isEmpty() ? QString("%1 on %2").arg(n, d) : QString("%1. The selected model failed to load: %2").arg(n, err));
-    });
+    auto info = [this](QString n, QString d, QString err) {
+        if (!err.isEmpty()) m_aiInfo->setText(QString("%1. The selected model failed to load: %2").arg(n, err));
+        else if (findModels(m_app.modelRoots()).isEmpty()) m_aiInfo->setText(n + ". Install a SAM 2 model for real object recognition; the README explains how.");
+        else m_aiInfo->setText(QString("%1 on %2").arg(n, d));
+    };
+    connect(&a.ai, &AiEngine::modelChanged, this, info);
+    if (!a.ai.backendName().isEmpty()) info(a.ai.backendName(), a.ai.device(), {});  // it may have loaded already
     syncMode();
 }
 TrackMethod Inspector::method() const { return std::array{TrackMethod::Planar, TrackMethod::Points, TrackMethod::Shape}[m_method->currentIndex()]; }

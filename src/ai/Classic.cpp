@@ -64,23 +64,43 @@ public:
             field = cv::Mat::zeros(img.size(), CV_8U);
         }
         if (p.hasModelHints()) {
-            cv::Mat labels(img.size(), CV_8U, cv::Scalar(cv::GC_PR_BGD));
-            if (p.base) labels.setTo(cv::GC_PR_FGD, field >= 128);
-            if (!p.box.isNull()) {
-                labels.setTo(cv::GC_BGD);
-                labels(cv::Rect(at(p.box.topLeft()), at(p.box.bottomRight())) & cv::Rect({0, 0}, img.size())).setTo(cv::GC_PR_FGD);
+            auto pts = promptPoints(p, 12);
+            if (!p.base) {
+                // The box, or the first thing clicked or brushed, selects the object.
+                cv::Mat labels(img.size(), CV_8U, cv::Scalar(cv::GC_PR_BGD));
+                QVector<PromptPoint> seeds;
+                if (!p.box.isNull()) {
+                    labels.setTo(cv::GC_BGD);
+                    labels(cv::Rect(at(p.box.topLeft()), at(p.box.bottomRight())) & cv::Rect({0, 0}, img.size())).setTo(cv::GC_PR_FGD);
+                } else {
+                    for (int i = 0; i < pts.size(); ++i)
+                        if (pts[i].positive) {
+                            const int n = i < p.points.size() ? 1 : std::min<int>(12, pts.size() - i);
+                            for (int j = 0; j < n && pts[i].positive; ++j) seeds << pts.takeAt(i);
+                            break;
+                        }
+                    seedByColour(img, labels, seeds, at);
+                }
+                const int r = std::max(2, img.cols / 200);
+                for (auto& q : seeds) cv::circle(labels, at(q.pos), r, cv::GC_FGD, -1);
+                cutRegion(img, labels, 4, p.box.isNull());
+                if (!seeds.isEmpty()) keepConnected(labels, seeds, at);
+                field = labelsToField(labels);
             }
-            const auto pts = promptPoints(p, 12);
-            if (!p.base && p.box.isNull()) seedByColour(img, labels, pts, at);
-            const int r = std::max(2, img.cols / 200);
-            for (auto& q : pts) cv::circle(labels, at(q.pos), r, q.positive ? cv::GC_FGD : cv::GC_BGD, -1);
+            // Everything after that corrects the selection near where it was placed.
+            cv::Mat lab;
+            cv::GaussianBlur(img, lab, {}, 1.2);
+            cv::cvtColor(lab, lab, cv::COLOR_BGR2Lab);
+            cv::Mat mask = field >= 128, before = mask.clone();
+            for (auto& q : pts)
+                if ((mask.at<uchar>(at(q.pos)) > 0) != q.positive) correctNear(img, lab, mask, at(q.pos), q.positive);
             for (auto& s : p.strokes)
                 if (!s.paint)
-                    for (int i = 1; i < s.pts.size(); ++i)
-                        cv::line(labels, at(s.pts[i - 1]), at(s.pts[i]), s.positive ? cv::GC_FGD : cv::GC_BGD, std::max(1, int(s.radius * sx)));
-            cutRegion(img, labels, 4, !p.base && p.box.isNull());
-            keepConnected(labels, pts, at);
-            field = labelsToField(labels);
+                    for (int i = 1; i < s.pts.size(); ++i) cv::line(mask, at(s.pts[i - 1]), at(s.pts[i]), s.positive ? 255 : 0, std::max(1, int(s.radius * sx)));
+            cv::Mat changed = mask != before, soft;
+            cv::dilate(changed, changed, cv::getStructuringElement(cv::MORPH_ELLIPSE, {7, 7}));
+            cv::GaussianBlur(mask, soft, {}, 1.2);
+            soft.copyTo(field, changed);
         }
         MaskRenderer::applyPaint(field, p.strokes, f.fullSize);
         return field;
@@ -149,6 +169,32 @@ public:
     }
 
 private:
+    // Adds or removes the patch of similar colour around one click. Only pixels connected to the
+    // click and within reach of it can change.
+    static void correctNear(const cv::Mat& img, const cv::Mat& lab, cv::Mat& mask, cv::Point c, bool add) {
+        const int reach = std::max(12, img.cols / 9);
+        const cv::Rect win = cv::Rect(c.x - reach, c.y - reach, 2 * reach + 1, 2 * reach + 1) & cv::Rect({0, 0}, img.size());
+        const cv::Point o = c - win.tl();
+        cv::Mat disc = cv::Mat::zeros(win.size(), CV_8U);
+        cv::circle(disc, o, reach, 255, -1);
+        const cv::Mat l = lab(win), old = mask(win);
+        const cv::Mat blocked = (add ? cv::Mat(old > 0) : cv::Mat(old == 0)) | (disc == 0);
+        cv::Mat fill = cv::Mat::zeros(win.height + 2, win.width + 2, CV_8U);
+        fill(cv::Rect(1, 1, win.width, win.height)).setTo(1, blocked);
+        cv::Mat tmp = l.clone();
+        const cv::Scalar fixed(34, 12, 14);  // lightness varies most across one surface
+        cv::floodFill(tmp, fill, o, {}, nullptr, fixed, fixed, 8 | cv::FLOODFILL_FIXED_RANGE | cv::FLOODFILL_MASK_ONLY | (255 << 8));
+        cv::Mat patch = fill(cv::Rect(1, 1, win.width, win.height)) == 255;
+        cv::circle(patch, o, std::max(3, img.cols / 130), 255, -1);
+        const cv::Mat k = cv::getStructuringElement(cv::MORPH_ELLIPSE, {5, 5});
+        cv::morphologyEx(patch, patch, cv::MORPH_CLOSE, k);
+        cv::morphologyEx(patch, patch, cv::MORPH_OPEN, k);  // cuts thin leaks into the surroundings
+        cv::Mat ids;
+        cv::connectedComponents(patch, ids);
+        patch = ids == ids.at<int>(o);
+        mask(win).setTo(add ? 255 : 0, patch);
+        if (add) cv::morphologyEx(mask(win), mask(win), cv::MORPH_CLOSE, k);  // seam between old and new
+    }
     // First guess from clicks alone: a pixel is probably the object if its local colour is closer to
     // what was clicked than to the frame's border and the negative clicks.
     template <class At>

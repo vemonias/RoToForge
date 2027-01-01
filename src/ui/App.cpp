@@ -32,7 +32,7 @@ App::App(const QString& dataDir, QObject* parent)
     m_tick.setTimerType(Qt::PreciseTimer);
     m_tick.setInterval(4);
     connect(&m_tick, &QTimer::timeout, this, &App::tick);
-    connect(&frames, &FrameServer::frameReady, this, [this](int f, int) { if (f == m_frame && !m_playing) refresh(); });
+    connect(&frames, &FrameServer::frameReady, this, [this](int f, int) { if (f == m_frame) show(); });
     connect(&frames, &FrameServer::failed, this, [this](QString e) { pause(); emit message(e, true); });
 
     connect(&doc, &Document::activeClipChanged, this, [this] {
@@ -93,8 +93,15 @@ App::App(const QString& dataDir, QObject* parent)
 
     connect(&tracker, &MotionTracker::progress, this, [this](int d, int t) { emit progress("Tracking motion", d, t, QString("Frame %1 of %2").arg(d).arg(t)); });
     connect(&tracker, &MotionTracker::finished, this, [this](QString m) {
-        emit progress({}, 0, 0, {});
         if (!m.isEmpty()) emit message(m, false);
+        if (m_motionBackTo >= 0 && doc.layer(m_motionRequest.layerId)) {  // second half of a two-way track
+            m_motionRequest.end = std::exchange(m_motionBackTo, -1);
+            m_motionRequest.layers = doc.clip(m_motionRequest.clipId)->layers;
+            m_followAt = -1;
+            tracker.start(m_motionRequest);
+            return;
+        }
+        emit progress({}, 0, 0, {});
         refresh();
     });
     connect(&tracker, &MotionTracker::transformReady, this, [this](QString c, QString l, int f, QTransform t, double) {
@@ -273,15 +280,21 @@ bool App::ready(int f, cv::Mat* img, MattePtr* matte, bool schedule) {
     return true;
 }
 
-void App::refresh() {
-    auto* c = doc.clip();
-    if (!c || m_playing) return;
+// Draws the current frame if its parts are ready. Never requests frames: frameReady calls this, and
+// a request here would be answered by another frameReady, forever.
+void App::show() {
+    if (!doc.clip() || m_playing) return;
     cv::Mat img;
     MattePtr m;
     if (ready(m_frame, &img, &m, true)) {
         m_shown = m_frame;
         emit presented(m_frame, img, m);
     }
+}
+void App::refresh() {
+    auto* c = doc.clip();
+    if (!c || m_playing) return;
+    show();
     const bool inRange = m_frame >= c->inFrame && m_frame <= c->outFrame;
     frames.request(m_frame, effectiveDiv(), m_dir, inRange ? c->inFrame : 0, inRange ? c->outFrame : c->media.frameCount - 1);
 }
@@ -500,6 +513,7 @@ void App::cancelTracking() {
         m_trackId = 0;
         emit progress({}, 0, 0, {});
     }
+    m_motionBackTo = -1;
     tracker.cancel();
 }
 void App::clearPromptsOnFrame() {
@@ -674,6 +688,14 @@ void App::removeKey() {
     editLayer("Remove keyframe", [f = m_frame](Layer& l) { shape::removeKey(l.spline, f); });
 }
 
+void App::trackMotionBothWays(TrackMethod m, PlanarModel model) {
+    auto* c = doc.clip();
+    if (!c) return;
+    const int f = m_frame;
+    if (f >= c->outFrame) return trackMotion(m, model, c->inFrame);
+    trackMotion(m, model, c->outFrame);
+    if (tracker.isRunning() && f > c->inFrame) m_motionBackTo = c->inFrame;
+}
 void App::trackMotion(TrackMethod m, PlanarModel model, int end) {
     auto* c = doc.clip();
     const Layer* l;
@@ -700,6 +722,8 @@ void App::trackMotion(TrackMethod m, PlanarModel model, int end) {
     r.start = f;
     r.end = end;
     m_followAt = f;
+    m_motionBackTo = -1;
+    m_motionRequest = r;
     tracker.start(r);
     emit progress("Tracking motion", 0, std::abs(end - f), "Preparing");
 }

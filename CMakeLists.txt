@@ -30,6 +30,7 @@ target_link_libraries(roto_core PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_
 
 file(GLOB UI_SRC CONFIGURE_DEPENDS src/ui/*.cpp src/ui/*.h)
 add_library(roto_ui STATIC ${UI_SRC})
+qt_add_resources(roto_ui icons PREFIX / BASE src/ui FILES src/ui/icons/check.svg src/ui/icons/down.svg)
 target_link_libraries(roto_ui PUBLIC roto_core Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Svg)
 
 qt_add_executable(rotoforge src/app/main.cpp)
@@ -43,6 +44,8 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
   find_package(Qt6 REQUIRED COMPONENTS Test)
+  add_executable(bench EXCLUDE_FROM_ALL tests/bench.cpp)
+  target_link_libraries(bench PRIVATE roto_ui)
   foreach(t core media ai ui)
     add_executable(test_${t} tests/test_${t}.cpp)
     target_link_libraries(test_${t} PRIVATE roto_ui Qt6::Test)

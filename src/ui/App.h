@@ -106,6 +106,7 @@ public:
     void setKey();
     void removeKey();
     void trackMotion(TrackMethod m, PlanarModel model, int endFrame);
+    void trackMotionBothWays(TrackMethod m, PlanarModel model);
     void clearTrack();
     void smoothMotion(double sigma);
     void correctTracker(int index, QPointF pos);
@@ -124,6 +125,7 @@ signals:
     void message(QString text, bool isError);
 
 private:
+    void show();
     void refresh();
     bool ready(int f, cv::Mat* img, MattePtr* matte, bool schedule);
     void tick();
@@ -159,6 +161,8 @@ private:
     QTimer m_correctionTimer;
     QVector<Layer> m_motionLayers;
     int m_motionStart = 0;
+    MotionRequest m_motionRequest;
+    int m_motionBackTo = -1;  // frame to track back to once the forward pass ends
     int m_followAt = -1;
     Layer m_clipboard;
     bool m_hasClipboard = false;

@@ -12,7 +12,7 @@ public:
     explicit MainWindow(App& app);
     void importFiles(const QStringList& paths);
     void openPath(const QString& path);
-    void offerRecovery();
+    bool offerRecovery();  // true if a project was recovered
     Viewer* viewer() const { return m_viewer; }
     Inspector* inspector() const { return m_inspector; }
 
