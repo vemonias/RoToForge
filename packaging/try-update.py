@@ -22,5 +22,5 @@ class Handler(http.server.BaseHTTPRequestHandler):
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 code = subprocess.run([app, "--self-test", "update.txt", "--test-update", f"http://127.0.0.1:{server.server_port}/latest"], timeout=300).returncode
-print(open("update.txt", encoding="utf-8").read())
+print(open("update.txt", encoding="utf-8").read(), "exit code", code)
 sys.exit(code)

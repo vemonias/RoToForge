@@ -30,6 +30,7 @@ static int selfTest(const QString& report, const QString& dir, const QString& up
             ok = false;
         }
         out.write(QString("%1: %2\n").arg(what, r).toUtf8());
+        out.flush();  // so that it is there even if the next check crashes
     };
     if (cuda)  // first, because it decides which ONNX Runtime the rest uses
         check("CUDA", [&] {
@@ -43,13 +44,14 @@ static int selfTest(const QString& report, const QString& dir, const QString& up
             wait.exec();
             if (!error.isEmpty()) throw std::runtime_error(error.toStdString());
             if (!roto::useCuda(store.pathOf(pack))) throw std::runtime_error("ONNX Runtime did not load");
-            const auto files = QDir(store.pathOf(pack)).entryList({"*.dll"}, QDir::Files);
-            for (auto& f : files)
-                if (!QLibrary(store.pathOf(pack) + "/" + f).load()) throw std::runtime_error("did not load: " + f.toStdString());
             roto::App core(dir);
             auto o = core.aiOptions(false);
             o.provider = "CUDA";
             const auto b = roto::createBackend(o);
+            // Only now: the CUDA part can be loaded only after ONNX Runtime has prepared for it.
+            const auto files = QDir(store.pathOf(pack)).entryList({"*.dll"}, QDir::Files);
+            for (auto& f : files)
+                if (!QLibrary(store.pathOf(pack) + "/" + f).load()) throw std::runtime_error("did not load: " + f.toStdString());
             return QString("%1 libraries loaded; the AI runs on %2. %3").arg(files.size()).arg(b->device(), b->problem().simplified());
         });
     check("OpenGL 3.3", [] { return roto::Viewer::openGlWorks() ? "yes" : throw std::runtime_error("not available"); });

@@ -12,6 +12,7 @@
 #include <QDateTime>
 #include <array>
 #include <opencv2/imgproc.hpp>
+#include <mutex>
 #include <thread>
 #include "ai/Backend.h"
 #include "core/Lru.h"
@@ -195,6 +196,9 @@ public:
         const QFileInfo enc(m_dir + "/encoder.onnx");
         m_modelKey = m_name + "|" + QString::number(S) + "|" + QString::number(enc.size()) + enc.lastModified().toString(Qt::ISODate);
 
+        // Two threads that look for a DirectML device at the same time corrupt memory inside ONNX Runtime.
+        static std::mutex oneAtATime;
+        const std::lock_guard lock(oneAtATime);
         QStringList tryOrder;
         if (o.provider == "Auto") tryOrder = availableProviders();
         else tryOrder = {o.provider, "CPU"};
