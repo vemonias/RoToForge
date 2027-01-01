@@ -90,7 +90,7 @@ private slots:
         QElapsedTimer clock;
         clock.start();
         e.track(r);
-        QTRY_VERIFY_WITH_TIMEOUT(c.done, 180000);
+        QTRY_VERIFY_WITH_TIMEOUT(c.done, provider == "Auto" ? 180000 : 600000);  // a software GPU is very slow
         QVERIFY2(c.error.isEmpty(), qPrintable(c.error));
         double worst = 1, sum = 0;
         for (int f = r.first; f <= r.last; ++f) {
