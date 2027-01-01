@@ -5,6 +5,7 @@
 #include <atomic>
 #include <opencv2/core/ocl.hpp>
 #include <opencv2/imgproc.hpp>
+#include "core/CvGeometry.h"
 #include "mask/Shape.h"
 
 namespace roto {

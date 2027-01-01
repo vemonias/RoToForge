@@ -2,6 +2,7 @@
 // any machine, but it follows colour and motion only; it does not recognise objects as SAM 2 does.
 #include <opencv2/imgproc.hpp>
 #include <opencv2/video/tracking.hpp>
+#include "core/CvGeometry.h"
 #include "ai/Backend.h"
 #include "mask/Render.h"
 

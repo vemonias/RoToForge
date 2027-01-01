@@ -1,6 +1,7 @@
 #include "mask/Shape.h"
 #include <algorithm>
 #include <opencv2/imgproc.hpp>
+#include "core/CvGeometry.h"
 
 namespace roto::shape {
 

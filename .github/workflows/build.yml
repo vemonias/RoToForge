@@ -1,4 +1,5 @@
 # Builds the app and runs every test suite on each supported system.
+# macOS uses OpenCV 5; Linux and Windows use OpenCV 4.
 name: Build and test
 on:
   push:
@@ -43,11 +44,11 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
-        run: brew install --quiet ninja pkgconf qt ffmpeg@7 opencv@4
+        run: brew install --quiet ninja pkgconf qt ffmpeg@7 opencv
       - name: Configure
         run: |
           export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig"
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix opencv@4)"
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --target all bench
       - name: Test

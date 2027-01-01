@@ -9,7 +9,7 @@ Switching between them (Tab) never changes your work. AI objects and splines liv
 
 ## Build
 
-Needs a C++20 compiler, CMake 3.24+, Qt 6.4+, FFmpeg 6+ and OpenCV 4.6+. CMake downloads ONNX Runtime.
+Needs a C++20 compiler, CMake 3.24+, Qt 6.4+, FFmpeg 6+ and OpenCV 4.6+ or 5. CMake downloads ONNX Runtime.
 
 **Ubuntu 24.04**
 
@@ -26,15 +26,13 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
 **macOS**
 
 ```bash
-brew install ninja pkgconf qt ffmpeg@7 opencv@4
+brew install ninja pkgconf qt ffmpeg@7 opencv
 ```
 ```bash
-PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig" cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix opencv@4)" && cmake --build build
+PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig" cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
 ```
 
 **Windows**: needs Visual Studio 2022, Qt (MSVC build), OpenCV 4, and a shared FFmpeg 7 with pkg-config files. The `windows` job in `.github/workflows/build.yml` lists every step.
-
-Homebrew has deprecated `opencv@4` and plans to disable it on 9 July 2027. OpenCV 5 is not supported yet.
 
 ONNX Runtime comes in several builds. Choose with `-DROTO_ORT_FLAVOR=`:
 

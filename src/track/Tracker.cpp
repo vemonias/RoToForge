@@ -1,8 +1,8 @@
 #include "track/Tracker.h"
 #include <optional>
-#include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/video/tracking.hpp>
+#include "core/CvGeometry.h"
 #include "mask/Render.h"
 #include "mask/Shape.h"
 
