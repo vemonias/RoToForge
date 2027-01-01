@@ -19,7 +19,7 @@ The installers hold everything the app needs, the AI model included.
 
 The warnings appear because the packages are not signed with a paid developer certificate.
 
-**To make them:** run the "Build and test" workflow by hand (Actions, Build and test, Run workflow) and download the `installer-…` files at the bottom of the finished run. Pushing a tag such as `v0.1.0` also puts them in a draft release; set the same version in `CMakeLists.txt` first. Each installer is tried on a clean machine with `rotoforge --self-test result.txt`.
+**To make them:** run the "Build and test" workflow by hand (Actions, Build and test, Run workflow) and download the `installer-…` files at the bottom of the finished run. Pushing a tag such as `v0.1.0` also puts them in a draft release; first set the same version in `CMakeLists.txt` and write what is new in `CHANGELOG.md`. The release shows that text with install steps below it. Each installer is tried on a clean machine with `rotoforge --self-test result.txt`.
 
 **Updates:** the installed app asks GitHub once a day whether a newer release is published, and installs it when you choose **Update now**. Help, Check for updates does the same by hand; Preferences, General turns the daily look off. Nothing about you or your work is sent. Drafts and pre-releases are not offered. **The repository must be public for this to work.** If the code stays private, publish the releases in a separate public repository and build with `-DROTO_UPDATE_REPO=owner/name`. The download is compared with the checksum GitHub publishes; without signing certificates, whoever can publish releases in that repository decides what users install.
 

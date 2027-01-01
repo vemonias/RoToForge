@@ -28,6 +28,9 @@ jobs:
       - name: The tag must match the version in CMakeLists.txt
         if: startsWith(github.ref, 'refs/tags/')  # otherwise the app would offer the same update again and again
         run: grep -q "^project(RotoForge VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
+      - name: CHANGELOG.md must say what is new
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: packaging/release-notes.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
       - uses: actions/cache@v4
         id: model
         with:
@@ -300,10 +303,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: installer-*
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "RotoForge $GITHUB_REF_NAME" --generate-notes RotoForge-*
+      - run: |
+          packaging/release-notes.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" > notes.md
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "RotoForge $GITHUB_REF_NAME" --notes-file notes.md RotoForge-*
         env:
           GH_TOKEN: ${{ github.token }}

@@ -26,6 +26,6 @@ struct HttpServer : QTcpServer {
 };
 inline void HttpServer::release(const QString& version, const QByteArray& package, const QByteArray& sha256, const QString& suffix) {
     pages["/package"] = package;
-    pages["/latest"] = QString(R"({"tag_name":"v%1","body":"- Faster **export**","html_url":"%2","assets":[{"name":"other.zip","digest":"sha256:00","browser_download_url":"%2"},
+    pages["/latest"] = QString(R"({"tag_name":"v%1","body":"- Faster **export**\r\n\r\n## Install\r\n\r\nDownload","html_url":"%2","assets":[{"name":"other.zip","digest":"sha256:00","browser_download_url":"%2"},
         {"name":"RotoForge-%1%3","digest":"sha256:%4","browser_download_url":"%2"}]})").arg(version, url("/package"), suffix, QString::fromLatin1(sha256)).toUtf8();
 }

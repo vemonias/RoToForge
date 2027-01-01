@@ -58,7 +58,7 @@ void Updater::read(const QByteArray& text) {
     const auto latest = QVersionNumber::fromString(tag);
     if (latest.isNull()) return emit failed("Could not look for updates: the answer was not understood.");
     if (latest <= QVersionNumber::fromString(m_current)) return emit upToDate();
-    m_release = {tag, o["body"].toString(), QUrl(o["html_url"].toString()), {}, {}, {}};
+    m_release = {tag, o["body"].toString().section("\n## Install", 0, 0).trimmed(), QUrl(o["html_url"].toString()), {}, {}, {}};
     for (const QJsonValue a : o["assets"].toArray()) {
         const QString digest = a["digest"].toString();
         if (!a["name"].toString().endsWith(packageSuffix()) || !digest.startsWith("sha256:")) continue;
