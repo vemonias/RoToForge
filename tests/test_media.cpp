@@ -2,6 +2,7 @@
 #include <QProcess>
 #include "export/Exporter.h"
 #include "mask/Shape.h"
+#include "media/AudioReader.h"
 #include "media/Av.h"
 #include "media/FrameServer.h"
 using namespace roto;
@@ -118,6 +119,41 @@ private slots:
         QCOMPARE(out.info().frameCount, c.media.frameCount);
         QVERIFY(out.info().hasAudio);
         for (int f = 0; f < c.media.frameCount; ++f) QVERIFY(std::abs(out.timeOf(f) - in.timeOf(f)) < 0.002);
+    }
+    void readsSoundAtTheRightTime() {
+        // Mono 16-bit WAV: silence, with a 1 kHz tone from 1.0 s to 1.5 s.
+        const int rate = 44100, n = rate * 2;
+        QByteArray pcm(n * 2, 0);
+        for (int i = rate; i < rate * 3 / 2; ++i) qToLittleEndian<qint16>(qint16(16000 * std::sin(i * 2 * M_PI * 1000 / rate)), pcm.data() + i * 2);
+        QByteArray h;
+        QDataStream s(&h, QIODevice::WriteOnly);
+        s.setByteOrder(QDataStream::LittleEndian);
+        s.writeRawData("RIFF", 4); s << quint32(36 + pcm.size());
+        s.writeRawData("WAVEfmt ", 8); s << quint32(16) << quint16(1) << quint16(1) << quint32(rate) << quint32(rate * 2) << quint16(2) << quint16(16);
+        s.writeRawData("data", 4); s << quint32(pcm.size());
+        QFile f(t.filePath("tone.wav"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(h + pcm);
+        f.close();
+        AudioReader r(f.fileName(), 48000);  // also resamples and makes it stereo
+        auto onset = [&](double from) {  // seconds of silence before the tone when reading from `from`
+            r.seek(from);
+            std::vector<float> b(48000 * 2 * 3);
+            const int got = r.read(b.data(), 48000 * 3);
+            for (int i = 0; i < got; ++i)
+                if (std::abs(b[size_t(i) * 2]) > 0.05f) return std::pair(i / 48000.0, got / 48000.0);
+            return std::pair(-1.0, got / 48000.0);
+        };
+        for (double from : {0.0, 0.25, 0.9137, 0.5}) {
+            const auto [at, length] = onset(from);
+            QVERIFY2(std::abs(at - (1 - from)) < 0.001, qPrintable(QString("from %1: %2").arg(from).arg(at)));
+            QVERIFY(std::abs(length - (2 - from)) < 0.002);
+        }
+        QVERIFY(std::abs(onset(1.2).first) < 0.001);  // starts inside the tone
+        r.seek(5);
+        float x[2];
+        QCOMPARE(r.read(x, 1), 0);
+        QVERIFY_THROWS_EXCEPTION(MediaError, AudioReader(write(t.filePath("silent.mov"), "qtrle", 3), 48000));
     }
     void linearExr() {
         // 50% sRGB grey is 0.214 in linear light, and comes back as the same grey for display.

@@ -221,6 +221,17 @@ private slots:
         act("first")->trigger();
         QCOMPARE(app->frame(), 0);
     }
+    void soundSettingIsKept() {
+        QVERIFY(app->sound());
+        act("sound")->trigger();
+        QVERIFY(!app->sound());
+        QCOMPARE(app->settings.value("sound").toBool(), false);
+        act("play")->trigger();  // plays whether or not this machine has a sound device
+        act("sound")->trigger();
+        QTRY_VERIFY(app->frame() > 2);
+        act("play")->trigger();
+        QVERIFY(app->sound() && !app->playing());
+    }
     void saveReopenAndExport() {
         click(centre(0));
         QTRY_VERIFY(layer() && layer()->masks.contains(0));

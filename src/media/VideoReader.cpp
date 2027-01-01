@@ -156,6 +156,13 @@ struct VideoReader::Impl {
         next = -1;
         eof = false;
     }
+    void useCpu() {
+        av_frame_unref(frame.get());
+        s = std::make_unique<Stream>();
+        s->open(info.path, false);
+        next = -1;
+        eof = false;
+    }
     int64_t stamp() const {
         if (usesDts && frame->pkt_dts != AV_NOPTS_VALUE) return frame->pkt_dts;
         return frame->best_effort_timestamp;
@@ -177,8 +184,10 @@ struct VideoReader::Impl {
                 avcodec_send_packet(s->dec.get(), nullptr);
                 continue;
             }
-            if (pkt->stream_index == s->index) avcodec_send_packet(s->dec.get(), pkt.get());  // damaged packets are skipped
+            const int sent = pkt->stream_index == s->index ? avcodec_send_packet(s->dec.get(), pkt.get()) : 0;
             av_packet_unref(pkt.get());
+            // The CPU decoder skips damaged packets. On the GPU an error more often means the driver cannot handle the clip.
+            if (sent < 0 && s->hwName) avCheck(sent, "GPU decoding failed");
         }
     }
     void locate(int f) {
@@ -297,6 +306,14 @@ cv::Mat VideoReader::read(int f, PixelKind kind, int div) {
         if (!d->decodeNext()) throw MediaError("Could not decode " + d->files[f].toStdString());
         if (d->frame->width != d->info.width || d->frame->height != d->info.height)
             throw MediaError("Frame size differs from the rest of the sequence: " + d->files[f].toStdString());
+    } else if (d->s->hwName) {
+        try {
+            d->locate(f);
+            if (d->next == f) return d->convert(kind, div);
+        } catch (const MediaError&) {
+        }
+        d->useCpu();  // for the rest of this clip
+        d->locate(f);
     } else {
         d->locate(f);
     }

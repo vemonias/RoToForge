@@ -23,7 +23,7 @@ jobs:
       - name: Install libraries
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq ninja-build pkg-config qt6-base-dev qt6-svg-dev libopencv-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev xvfb libgl1-mesa-dri
+          sudo apt-get install -yq ninja-build pkg-config qt6-base-dev qt6-svg-dev libopencv-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev qt6-multimedia-dev xvfb libgl1-mesa-dri
       - name: Configure
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: Build
@@ -68,7 +68,7 @@ jobs:
         id: deps
         with:
           path: C:\deps
-          key: windows-deps-1-qt${{ env.QT_VERSION }}-cv${{ env.OPENCV_VERSION }}-ffmpeg7.1
+          key: windows-deps-2-qt${{ env.QT_VERSION }}-cv${{ env.OPENCV_VERSION }}-ffmpeg7.1
       - name: Install libraries
         if: steps.deps.outputs.cache-hit != 'true'
         run: |
@@ -77,7 +77,7 @@ jobs:
           New-Item -ItemType Directory -Force $env:DEPS | Out-Null
           pip install --quiet aqtinstall
           # The default archives include the software OpenGL the window tests run on.
-          python -m aqt install-qt windows desktop $env:QT_VERSION win64_msvc2022_64 -O "$env:DEPS\qt"
+          python -m aqt install-qt windows desktop $env:QT_VERSION win64_msvc2022_64 -m qtmultimedia -O "$env:DEPS\qt"
           curl.exe -sSfL -o opencv.exe "https://github.com/opencv/opencv/releases/download/$env:OPENCV_VERSION/opencv-$env:OPENCV_VERSION-windows.exe"
           7z x opencv.exe "-o$env:DEPS" -y | Out-Null
           Remove-Item -Recurse -Force opencv.exe, "$env:DEPS\opencv\sources"
@@ -108,4 +108,12 @@ jobs:
       - name: Test
         env:
           QT_OPENGL: software  # the runner has no graphics driver
-        run: ctest --test-dir build --output-on-failure
+        run: |
+          ctest --test-dir build --output-on-failure
+          if ($LASTEXITCODE) {  # Windows test programs do not print to the log by themselves
+            Get-ChildItem "$env:DEPS\qt\$env:QT_VERSION\msvc2022_64\bin\opengl32sw.dll" -ErrorAction Continue
+            $env:QT_LOGGING_RULES = 'qt.qpa.gl=true'
+            .\build\test_ui.exe -o ui.txt,txt
+            Get-Content ui.txt
+            exit 1
+          }

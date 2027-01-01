@@ -235,6 +235,10 @@ void MainWindow::buildActions() {
     play->addAction(action("last", "Go to out point", "last", QKeySequence("End"), [&a] { a.pause(); if (auto* c = a.doc.clip()) a.setFrame(c->outFrame); }));
     play->addAction(action("nextKey", "Next keyframe", "nextkey", QKeySequence("."), [&a] { a.stepKey(1); }));
     play->addAction(action("prevKey", "Previous keyframe", "prevkey", QKeySequence(","), [&a] { a.stepKey(-1); }));
+    auto* sound = action("sound", "Play sound", "sound", QKeySequence("M"), [this, &a] { a.setSound(m_actions["sound"]->isChecked()); });
+    sound->setCheckable(true);
+    sound->setChecked(a.sound());
+    play->addAction(sound);
     play->addAction(action("in", "Set in point", "", QKeySequence("I"), [&a] { if (auto* c = a.doc.clip()) a.doc.setClipRange(a.frame(), std::max(a.frame(), c->outFrame)); }));
     play->addAction(action("out", "Set out point", "", QKeySequence("Shift+O"), [&a] { if (auto* c = a.doc.clip()) a.doc.setClipRange(std::min(a.frame(), c->inFrame), a.frame()); }));
 
@@ -313,6 +317,7 @@ void MainWindow::buildToolbars() {
     t->addSeparator();
     t->addAction(m_actions["setKey"]);
     t->addAction(m_actions["onion"]);
+    t->addAction(m_actions["sound"]);
 }
 
 // The tool strip above the viewer shows only the tools of the current mode.

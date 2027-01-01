@@ -27,6 +27,7 @@ App::App(const QString& dataDir, QObject* parent)
     frames.setHardwareDecode(hw);
     ai.setHardwareDecode(hw);
     tracker.setHardwareDecode(hw);
+    m_audio.setMuted(!settings.value("sound", true).toBool());
     autoUpdate = settings.value("autoUpdate", true).toBool();
 
     m_tick.setTimerType(Qt::PreciseTimer);
@@ -311,12 +312,27 @@ void App::togglePlay() {
     m_fpsCount = 0;
     frames.request(m_frame, effectiveDiv(), 1, c->inFrame, c->outFrame);
     m_tick.start();
+    startSound();
     emit playStateChanged(true);
+}
+void App::startSound() {
+    auto* c = doc.clip();
+    if (c && c->media.hasAudio && sound()) m_audio.play(c->media.path, m_playFrom / c->media.fps());
+    m_audioCheck.start();
+}
+void App::setSound(bool on) {
+    m_audio.setMuted(!on);
+    settings.setValue("sound", on);
+    if (!m_playing) return;
+    if (!on) return m_audio.stop();
+    auto* c = doc.clip();
+    if (c && c->media.hasAudio) m_audio.play(c->media.path, m_playFrom / c->media.fps() + m_playClock.elapsed() / 1000.0);
 }
 void App::pause() {
     if (!m_playing) return;
     m_playing = false;
     m_tick.stop();
+    m_audio.stop();
     emit playStateChanged(false);
     refresh();
 }
@@ -330,7 +346,9 @@ void App::tick() {
         m_frame = c->inFrame - 1;
         target = c->inFrame;
         frames.request(target, effectiveDiv(), 1, c->inFrame, c->outFrame);
+        startSound();
     }
+    if (m_audioCheck.elapsed() > 500) m_audio.keepInStep(), m_audioCheck.start();
     // Show the newest frame that is ready. Falling behind drops frames rather than slowing time.
     for (int f = target; f > m_frame && f >= c->inFrame; --f) {
         cv::Mat img;

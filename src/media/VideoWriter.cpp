@@ -3,6 +3,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <cmath>
+#include "media/AudioReader.h"
 #include "media/Av.h"
 
 namespace roto {
@@ -192,7 +193,7 @@ struct VideoWriter::Impl {
         if (!audioOut || audioDone) return;
         AVStream* in = audioIn->streams[audioIdx];
         const double tb = av_q2d(in->time_base);
-        const int64_t base = in->start_time == AV_NOPTS_VALUE ? 0 : in->start_time;
+        const int64_t base = int64_t(pictureStart(audioIn.get()) / tb);  // the sound may start later than the picture
         const int64_t a = base + int64_t(c.audio.start / tb), b = base + int64_t(c.audio.end / tb);
         if (!audioPkt) {
             audioPkt.reset(av_packet_alloc());

@@ -13,6 +13,7 @@
 #include "project/Document.h"
 #include "project/Recovery.h"
 #include "track/Tracker.h"
+#include "ui/AudioPlayer.h"
 
 namespace roto {
 
@@ -59,6 +60,8 @@ public:
     bool playing() const { return m_playing; }
     void togglePlay();
     void pause();
+    bool sound() const { return !m_audio.muted(); }
+    void setSound(bool on);
     void setProxy(int div);  // 0 chooses from the viewer's size
     int proxy() const { return m_proxy; }
     int effectiveDiv() const;
@@ -130,6 +133,7 @@ private:
     void refresh();
     bool ready(int f, cv::Mat* img, MattePtr* matte, bool schedule);
     void tick();
+    void startSound();
     void nameLayer(Layer& l, const QString& base, const Clip& c) const;
     void startCorrection();
     void onMask(const QString& clip, const QString& layer, int frame, const MaskPtr& m, quint64 hash, int gen, bool interactive);
@@ -144,6 +148,8 @@ private:
     double m_pixelRatio = 1;
     bool m_playing = false;
     int m_playFrom = 0;
+    AudioPlayer m_audio;
+    QElapsedTimer m_audioCheck;
     QElapsedTimer m_playClock, m_fpsClock;
     int m_fpsCount = 0;
     double m_fps = 0;
