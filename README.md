@@ -128,12 +128,15 @@ On a 4-core cloud CPU with **no GPU**; OpenGL was software-rendered too. 1080p H
 | Playback with mask overlay | 25 of 25 frames/s |
 | Longest UI pause while tracking | 54 ms |
 | Decode | about 110 frames/s |
-| Classic engine tracking | 10 frames/s |
+| Classic engine tracking | 10 to 30 frames/s, faster for small objects |
 | SAM 2.1 tiny, 512 | 2.5 frames/s (IoU 0.984 on the synthetic test clip, 320 x 192) |
 | SAM 2.1 small, 512 | 2.5 frames/s (IoU 0.991) |
 | SAM 2.1 large, 512 | 0.7 frames/s (IoU 0.949) |
 | SAM 2.1 tiny, 1024 | 0.3 to 0.4 frames/s (IoU 0.995 on the same clip) |
-| Export ProRes 4444 with alpha, H.264 | 8 and 20 frames/s |
+| Edge refinement of one matte | 2 to 20 ms, faster for small objects |
+| Export ProRes 4444 with alpha, H.264 | 9 and 40 frames/s (one small object) |
+| Export PNG, OpenEXR sequence | 15 and 4 frames/s |
+| Save, open a project with 20,000 masks | 2.2 s, 0.6 s |
 
 ## Status
 

@@ -117,6 +117,22 @@ private slots:
         QVERIFY(r.at<float>(50, 98) < 0.02f && r.at<float>(50, 101) > 0.7f);
         QVERIFY(cv::norm(r, want, cv::NORM_L1) < 0.6 * cv::norm(rough, want, cv::NORM_L1));
     }
+    void refiningOnlyTheObjectChangesNothing() {
+        for (const cv::Size z : {cv::Size(960, 540), cv::Size(641, 540)})
+            for (double radius : {2.0, 6.0, 20.0}) {
+                cv::Mat img(z, CV_8UC4), small = cv::Mat::zeros(z, CV_32F);
+                cv::randu(img, 0, 255);
+                cv::ellipse(small, {330, 260}, {30, 55}, 20, 0, 360, cv::Scalar(1), -1);
+                cv::GaussianBlur(small, small, {}, 1.5);
+                cv::Mat spread = small.clone();  // specks in two corners force the whole frame through the filter
+                spread.at<float>(0, 0) = spread.at<float>(z.height - 1, z.width - 1) = 1;
+                const cv::Rect middle(150, 100, 360, 330);
+                const cv::Mat a = MaskRenderer::refineEdges(small, img, radius, 0.5), b = MaskRenderer::refineEdges(spread, img, radius, 0.5);
+                QVERIFY(cv::countNonZero(a(middle)) > 1000);
+                QCOMPARE(cv::countNonZero(a(middle) != b(middle)), 0);
+                QCOMPARE(cv::countNonZero(a), cv::countNonZero(a(middle)));
+            }
+    }
     void gpuMattesMatchCpu() {
         MaskRenderer::setUseOpenCL(true);
         if (!MaskRenderer::usesOpenCL()) QSKIP("No OpenCL device");

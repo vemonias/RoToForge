@@ -128,17 +128,17 @@ QString Exporter::run(const Clip& c, const ExportSettings& s, bool hw) {
 
     const PixelKind kind = s.formatId == "exr" ? (c.media.isFloat || c.media.bitDepth > 8 ? PixelKind::RgbaF32 : PixelKind::Rgba8)
                                                : (s.bitDepth > 8 ? PixelKind::Rgba16 : PixelKind::Rgba8);
-    // Decode here, render several frames at once, and encode in order.
-    const size_t window = std::clamp<size_t>(std::thread::hardware_concurrency() / 2, 2, 6);
-    std::deque<std::future<cv::Mat>> jobs;
+    // Decode here, render and convert several frames at once, and encode in order.
+    const size_t window = std::clamp<size_t>(std::thread::hardware_concurrency(), 2, 6);
+    std::deque<std::future<VideoWriter::Prepared>> jobs;
     const int total = s.last - s.first + 1;
     int done = 0;
     QElapsedTimer clock;
     clock.start();
     auto flushOne = [&] {
-        const cv::Mat m = jobs.front().get();
+        const auto p = jobs.front().get();
         jobs.pop_front();
-        writer.write(m);
+        writer.write(p);
         ++done;
         emit progress(done, total, done / std::max(1e-3, clock.elapsed() / 1000.0));
     };
@@ -152,7 +152,7 @@ QString Exporter::run(const Clip& c, const ExportSettings& s, bool hw) {
             cv::pow(g, c.media.isFloat ? 1 / 2.2 : 1, g);
             g.convertTo(guide, CV_8U, 255);
         }
-        jobs.push_back(std::async(std::launch::async, [&c, &s, src, guide, i] { return compose(src, c.layers, i, s, c.media.isFloat, guide); }));
+        jobs.push_back(std::async(std::launch::async, [&c, &s, &writer, src, guide, i] { return writer.prepare(compose(src, c.layers, i, s, c.media.isFloat, guide)); }));
         if (jobs.size() >= window) flushOne();
     }
     while (!jobs.empty() && !m_stop) flushOne();

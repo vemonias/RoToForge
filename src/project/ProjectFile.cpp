@@ -176,14 +176,16 @@ bool ProjectFile::save(const Project& p, const QString& path, QString* error) {
     QDataStream s(&f);
     s.setVersion(QDataStream::Qt_6_0);
     s << kVersion << qCompress(json, 6) << quint32(blobs.list.size());
-    for (auto& m : blobs.list) {
-        if (m->png.isEmpty()) {
+    cv::parallel_for_({0, int(blobs.list.size())}, [&list = std::as_const(blobs.list)](const cv::Range& r) {
+        for (int i = r.start; i < r.end; ++i) {
+            const MaskField& m = *list[i];
+            if (!m.png.isEmpty()) continue;
             std::vector<uchar> v;
-            cv::imencode(".png", m->field, v, {cv::IMWRITE_PNG_COMPRESSION, 3});
-            m->png = QByteArray(reinterpret_cast<char*>(v.data()), qsizetype(v.size()));
+            cv::imencode(".png", m.field, v, {cv::IMWRITE_PNG_COMPRESSION, 3});
+            m.png = QByteArray(reinterpret_cast<char*>(v.data()), qsizetype(v.size()));
         }
-        s << m->png;
-    }
+    });
+    for (auto& m : blobs.list) s << m->png;
     for (auto& m : blobs.list) s << m->confidence << m->picture;  // older versions of the app stop reading before this
     if (s.status() != QDataStream::Ok || !f.commit()) {
         if (error) *error = f.errorString();
@@ -212,10 +214,15 @@ bool ProjectFile::load(const QString& path, Project& out, QString* error) {
         QByteArray png;
         s >> png;
         if (s.status() != QDataStream::Ok) return fail("The project file is incomplete");
-        cv::Mat m = png.isEmpty() ? cv::Mat() : cv::imdecode(cv::Mat(1, int(png.size()), CV_8U, png.data()), cv::IMREAD_GRAYSCALE);
-        if (m.empty()) return fail("A mask in the project file is damaged");
-        masks.push_back(MaskField{m, png, 1, {}});
+        masks.push_back(MaskField{{}, png, 1, {}});
     }
+    cv::parallel_for_({0, int(masks.size())}, [&](const cv::Range& r) {
+        for (int i = r.start; i < r.end; ++i)
+            if (const QByteArray& png = masks[i].png; !png.isEmpty())
+                masks[i].field = cv::imdecode(cv::Mat(1, int(png.size()), CV_8U, const_cast<char*>(png.constData())), cv::IMREAD_GRAYSCALE);
+    });
+    for (auto& m : masks)
+        if (m.field.empty()) return fail("A mask in the project file is damaged");
     if (!f.atEnd())  // absent in older projects
         for (auto& m : masks) s >> m.confidence >> m.picture;
     if (s.status() != QDataStream::Ok) return fail("The project file is incomplete");
