@@ -1,10 +1,13 @@
 // Encodes RGBA frames to a movie or image sequence.
 #pragma once
+#include <QByteArray>
 #include <QString>
 #include <QVector>
 #include <memory>
 #include <opencv2/core.hpp>
 #include "media/VideoReader.h"
+
+struct AVFrame;
 
 namespace roto {
 
@@ -33,7 +36,14 @@ public:
     explicit VideoWriter(const WriterConfig& c);
     ~VideoWriter();
     // CV_8UC4, CV_16UC4 or CV_32FC4 RGBA. Float is linear light; write it only to float formats.
-    void write(const cv::Mat& rgba);
+    void write(const cv::Mat& rgba) { write(prepare(rgba)); }
+    // The same in two steps. prepare() is safe to call from several threads at once; write() takes frames in order.
+    struct Prepared {
+        std::shared_ptr<AVFrame> frame;  // in the encoder's pixel format
+        QByteArray file;                 // a whole image of a sequence
+    };
+    Prepared prepare(const cv::Mat& rgba) const;
+    void write(const Prepared& p);
     void finish();
     // Where one image of a sequence goes: name.png -> name.0001.png; "####" sets position and padding.
     static QString sequencePath(const QString& path, const QString& extension, int number);

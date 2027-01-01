@@ -126,27 +126,31 @@ public:
         if (cv::countNonZero(w) < 50) w = core;
         w.convertTo(w, CV_32F, 1 / 255.0);
         cv::Mat num = flow.clone();
-        for (int y = 0; y < num.rows; ++y)
+        auto eachRow = [&](auto row) { cv::parallel_for_({0, num.rows}, [&](const cv::Range& r) { for (int y = r.start; y < r.end; ++y) row(y); }); };
+        eachRow([&](int y) {
             for (int x = 0; x < num.cols; ++x) num.at<cv::Point2f>(y, x) *= w.at<float>(y, x);
+        });
         const int k = std::max(9, img.cols / 24) | 1;
         for (int i = 0; i < 2; ++i) {
             cv::boxFilter(num, num, -1, {k, k}, {-1, -1}, true, cv::BORDER_CONSTANT);
             cv::boxFilter(w, w, -1, {k, k}, {-1, -1}, true, cv::BORDER_CONSTANT);
         }
         cv::Mat map(flow.size(), CV_32FC2);
-        for (int y = 0; y < map.rows; ++y)
+        eachRow([&](int y) {
             for (int x = 0; x < map.cols; ++x) {
                 const float d = w.at<float>(y, x);
                 if (d > 1e-4f) num.at<cv::Point2f>(y, x) *= 1 / d;
                 else num.at<cv::Point2f>(y, x) = flow.at<cv::Point2f>(y, x);
             }
-        for (int y = 0; y < map.rows; ++y)
+        });
+        eachRow([&](int y) {
             for (int x = 0; x < map.cols; ++x) {  // invert the field with two fixed-point steps
                 cv::Point2f u = num.at<cv::Point2f>(y, x);
                 for (int i = 0; i < 2; ++i)
                     u = num.at<cv::Point2f>(std::clamp(int(std::lround(y - u.y)), 0, map.rows - 1), std::clamp(int(std::lround(x - u.x)), 0, map.cols - 1));
                 map.at<cv::Point2f>(y, x) = cv::Point2f(float(x), float(y)) - u;
             }
+        });
         cv::Mat warped;
         cv::remap(s.prevField, warped, map, {}, cv::INTER_LINEAR, cv::BORDER_CONSTANT, 0);
         cv::Mat bin = warped >= 128, inner, outer;

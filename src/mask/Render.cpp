@@ -84,14 +84,12 @@ cv::Mat MaskRenderer::offsetEdge(const cv::Mat& a, double px) {
 
 // Fast guided filter with a colour guide (He et al.): the matte follows real image edges.
 // Coefficients are solved at half size, then applied at full size.
-cv::Mat MaskRenderer::refineEdges(const cv::Mat& alpha, const cv::Mat& rgba, double radius, double detail) {
-    if (radius < 0.5 || rgba.empty()) return alpha;
+static cv::Mat guidedFilter(const cv::Mat& alpha, const cv::Mat& rgba, double radius, double detail) {
     const int sub = radius >= 4 ? 2 : 1;
     const int r = std::max(1, int(std::round(radius / sub))), k = 2 * r + 1;
     const float eps = float(std::pow(10.0, -2.0 - 3.0 * detail));
     cv::Mat rgb, I, p;
     cv::cvtColor(rgba, rgb, cv::COLOR_RGBA2RGB);
-    if (rgb.size() != alpha.size()) cv::resize(rgb, rgb, alpha.size(), 0, 0, cv::INTER_LINEAR);
     cv::Mat If;
     rgb.convertTo(If, CV_32FC3, 1 / 255.0);
     if (sub > 1) {
@@ -122,7 +120,10 @@ cv::Mat MaskRenderer::refineEdges(const cv::Mat& alpha, const cv::Mat& rgba, dou
             }
         }
     });
-    cv::Mat mI = box(I), mIp = box(IpP), mA = box(IIa), mB = box(IIb);
+    const cv::Mat* const terms[] = {&I, &IpP, &IIa, &IIb};
+    cv::Mat means[4];
+    cv::parallel_for_({0, 4}, [&](const cv::Range& rg) { for (int i = rg.start; i < rg.end; ++i) means[i] = box(*terms[i]); });
+    const auto& [mI, mIp, mA, mB] = means;
     cv::Mat ab(p.size(), CV_32FC4);
     cv::parallel_for_({0, p.rows}, [&](const cv::Range& rg) {
         for (int y = rg.start; y < rg.end; ++y) {
@@ -161,6 +162,24 @@ cv::Mat MaskRenderer::refineEdges(const cv::Mat& alpha, const cv::Mat& rgba, dou
         }
     });
     return q;
+}
+cv::Mat MaskRenderer::refineEdges(const cv::Mat& alpha, const cv::Mat& rgba, double radius, double detail) {
+    if (radius < 0.5 || rgba.empty()) return alpha;
+    cv::Mat guide = rgba;
+    if (rgba.size() != alpha.size()) cv::resize(rgba, guide, alpha.size(), 0, 0, cv::INTER_LINEAR);
+    // Where the matte is empty for a few radii around, the result is zero: filter only the rest. The
+    // rectangle starts on a multiple of 64 so that halving and vector code split pixels as in the whole frame.
+    const cv::Rect all({0, 0}, alpha.size()), used = cv::boundingRect(alpha > 0);
+    cv::Mat r = cv::Mat::zeros(alpha.size(), CV_32F);
+    if (used.empty()) return r;
+    const int pad = 4 * int(std::ceil(radius)) + 16;
+    auto down = [&](int v) { return std::max(0, v - pad) & ~63; };
+    auto up = [&](int v, int end) { return end % 2 ? end : std::min(end, (v + pad + 63) & ~63); };  // an odd size does not halve exactly
+    const cv::Point from(all.width % 2 ? 0 : down(used.x), all.height % 2 ? 0 : down(used.y));
+    const cv::Rect part(from, cv::Point(up(used.br().x, all.width), up(used.br().y, all.height)));
+    if (part == all) return guidedFilter(alpha, guide, radius, detail);
+    guidedFilter(alpha(part), guide(part), radius, detail).copyTo(r(part));
+    return r;
 }
 
 // The same filter on the GPU. OpenCV's own OpenCL code does the resizing and box filters.

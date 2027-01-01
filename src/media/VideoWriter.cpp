@@ -3,6 +3,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <cmath>
+#include <mutex>
 #include "media/AudioReader.h"
 #include "media/Av.h"
 
@@ -101,8 +102,8 @@ struct VideoWriter::Impl {
     AVFormatContext* fmt = nullptr;
     AVStream* st = nullptr;
     AVPixelFormat pix;
-    AvPtr<SwsContext> sws;
-    AvPtr<AVFrame> frame{av_frame_alloc()};
+    std::mutex m;
+    std::vector<AvPtr<SwsContext>> idle;  // converters not in use; each serves one thread at a time
     AvPtr<AVPacket> pkt{av_packet_alloc()};
     int n = 0;
     bool headerWritten = false, finished = false;
@@ -120,9 +121,9 @@ struct VideoWriter::Impl {
         if (!(fmt->oformat->flags & AVFMT_NOFILE)) avio_closep(&fmt->pb);
         avformat_free_context(fmt);
     }
-    void makeEncoder() {
+    AvPtr<AVCodecContext> makeEncoder() const {
         const AVCodec* e = avcodec_find_encoder_by_name(k->encoder);
-        enc.reset(avcodec_alloc_context3(e));
+        AvPtr<AVCodecContext> enc(avcodec_alloc_context3(e));
         enc->width = c.width;
         enc->height = c.height;
         enc->pix_fmt = pix;
@@ -140,6 +141,7 @@ struct VideoWriter::Impl {
         setOpts(enc.get(), *k, c.quality, c.bitDepth);
         if (fmt && fmt->oformat->flags & AVFMT_GLOBALHEADER) enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
         avCheck(avcodec_open2(enc.get(), e, nullptr), "Could not start the encoder");
+        return enc;
     }
     void open() {
         k = codec(c.formatId);
@@ -153,7 +155,7 @@ struct VideoWriter::Impl {
         QDir().mkpath(QFileInfo(c.path).absolutePath());
         if (!k->seq) {
             avCheck(avformat_alloc_output_context2(&fmt, nullptr, nullptr, c.path.toUtf8().constData()), "Unknown container");
-            makeEncoder();
+            enc = makeEncoder();
             st = avformat_new_stream(fmt, nullptr);
             avCheck(avcodec_parameters_from_context(st->codecpar, enc.get()), "Stream setup failed");
             st->time_base = enc->time_base;
@@ -164,12 +166,8 @@ struct VideoWriter::Impl {
             avCheck(avformat_write_header(fmt, nullptr), "Could not write the file header");
             headerWritten = true;
         } else {
-            makeEncoder();
+            makeEncoder();  // still-image encoders are flushed after every frame; this one only shows that it works
         }
-        frame->format = pix;
-        frame->width = c.width;
-        frame->height = c.height;
-        avCheck(av_frame_get_buffer(frame.get(), 0), "Out of memory");
     }
     void openAudio() {
         if (c.audio.path.isEmpty()) return;
@@ -218,8 +216,12 @@ struct VideoWriter::Impl {
             av_packet_unref(audioPkt.get());
         }
     }
-    void fill(const cv::Mat& m) {
-        avCheck(av_frame_make_writable(frame.get()), "Out of memory");
+    std::shared_ptr<AVFrame> convert(const cv::Mat& m) {
+        std::shared_ptr<AVFrame> frame(av_frame_alloc(), AvDel());
+        frame->format = pix;
+        frame->width = c.width;
+        frame->height = c.height;
+        avCheck(av_frame_get_buffer(frame.get(), 0), "Out of memory");
         if (av_pix_fmt_desc_get(pix)->flags & AV_PIX_FMT_FLAG_FLOAT) {
             if (m.type() != CV_32FC4) throw MediaError("Float output needs float input");
             static const int plane[4] = {2, 0, 1, 3};  // RGBA into G,B,R,A planes
@@ -229,10 +231,15 @@ struct VideoWriter::Impl {
                 cv::Mat dst(m.rows, m.cols, CV_32F, frame->data[plane[i]], frame->linesize[plane[i]]);
                 ch[i].copyTo(dst);
             }
-            return;
+            return frame;
         }
         const AVPixelFormat sf = m.type() == CV_8UC4 ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGBA64LE;
         if (m.type() != CV_8UC4 && m.type() != CV_16UC4) throw MediaError("Unsupported frame type");
+        AvPtr<SwsContext> sws;
+        {
+            std::lock_guard g(this->m);
+            if (!idle.empty()) sws = std::move(idle.back()), idle.pop_back();
+        }
         if (!sws) {
             sws.reset(sws_getContext(m.cols, m.rows, sf, c.width, c.height, pix, SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT, nullptr, nullptr, nullptr));
             if (!sws) throw MediaError("Unsupported pixel conversion");
@@ -242,20 +249,33 @@ struct VideoWriter::Impl {
         const uint8_t* sp[4] = {m.data};
         int ss[4] = {int(m.step)};
         sws_scale(sws.get(), sp, ss, 0, m.rows, frame->data, frame->linesize);
+        std::lock_guard g(this->m);
+        idle.push_back(std::move(sws));
+        return frame;
     }
-    void drain(QFile* file) {
+    QByteArray encodeImage(AVFrame* frame) const {
+        const auto enc = makeEncoder();
+        const AvPtr<AVPacket> pkt(av_packet_alloc());
+        frame->quality = enc->global_quality;
+        avCheck(avcodec_send_frame(enc.get(), frame), "Encoding failed");
+        avcodec_send_frame(enc.get(), nullptr);
+        QByteArray file;
+        for (;;) {
+            const int r = avcodec_receive_packet(enc.get(), pkt.get());
+            if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return file;
+            avCheck(r, "Encoding failed");
+            file.append(reinterpret_cast<char*>(pkt->data), pkt->size);
+            av_packet_unref(pkt.get());
+        }
+    }
+    void drain() {
         for (;;) {
             const int r = avcodec_receive_packet(enc.get(), pkt.get());
             if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return;
             avCheck(r, "Encoding failed");
-            if (file) {
-                if (file->write(reinterpret_cast<char*>(pkt->data), pkt->size) != pkt->size) throw MediaError("Could not write the image (disk full?)");
-                av_packet_unref(pkt.get());
-            } else {
-                av_packet_rescale_ts(pkt.get(), enc->time_base, st->time_base);
-                pkt->stream_index = st->index;
-                avCheck(av_interleaved_write_frame(fmt, pkt.get()), "Could not write to the file");
-            }
+            av_packet_rescale_ts(pkt.get(), enc->time_base, st->time_base);
+            pkt->stream_index = st->index;
+            avCheck(av_interleaved_write_frame(fmt, pkt.get()), "Could not write to the file");
         }
     }
 };
@@ -277,26 +297,24 @@ VideoWriter::VideoWriter(const WriterConfig& c) : d(std::make_unique<Impl>()) {
 VideoWriter::~VideoWriter() = default;
 QString VideoWriter::audioNote() const { return d->audioNote; }
 
-void VideoWriter::write(const cv::Mat& m) {
+VideoWriter::Prepared VideoWriter::prepare(const cv::Mat& m) const {
+    Prepared p{d->convert(m), {}};
+    if (d->k->seq) p = {nullptr, d->encodeImage(p.frame.get())};
+    return p;
+}
+void VideoWriter::write(const Prepared& p) {
     if (d->k->seq) {
-        if (d->n > 0) d->makeEncoder();  // still-image encoders are flushed after every frame
-        d->fill(m);
-        d->frame->pts = d->n;
-        d->frame->quality = d->enc->global_quality;
         QFile f(sequencePath(d->c.path, d->k->ext, d->c.startNumber + d->n));
         if (!f.open(QIODevice::WriteOnly)) throw MediaError("Could not create " + f.fileName().toStdString());
-        avCheck(avcodec_send_frame(d->enc.get(), d->frame.get()), "Encoding failed");
-        avcodec_send_frame(d->enc.get(), nullptr);
-        d->drain(&f);
+        if (f.write(p.file) != p.file.size()) throw MediaError("Could not write the image (disk full?)");
         ++d->n;
         return;
     }
-    d->fill(m);
     int64_t pts = d->n;
     if (!d->c.times.isEmpty()) pts = std::llround(d->c.times.value(d->n) / av_q2d(d->enc->time_base));
-    d->lastPts = d->frame->pts = std::max(pts, d->lastPts + 1);
-    avCheck(avcodec_send_frame(d->enc.get(), d->frame.get()), "Encoding failed");
-    d->drain(nullptr);
+    d->lastPts = p.frame->pts = std::max(pts, d->lastPts + 1);
+    avCheck(avcodec_send_frame(d->enc.get(), p.frame.get()), "Encoding failed");
+    d->drain();
     d->copyAudio(d->lastPts * av_q2d(d->enc->time_base));
     ++d->n;
 }
@@ -304,7 +322,7 @@ void VideoWriter::finish() {
     if (d->finished) return;
     if (!d->k->seq) {
         avcodec_send_frame(d->enc.get(), nullptr);
-        d->drain(nullptr);
+        d->drain();
         d->copyAudio(1e12);
         d->finished = true;
         avCheck(av_write_trailer(d->fmt), "Could not finish the file");
