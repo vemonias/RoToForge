@@ -209,7 +209,7 @@ jobs:
           path: models
       - name: Test the AI through DirectML
         if: env.PACKAGE == 'true'
-        timeout-minutes: 20
+        timeout-minutes: 40  # took 10 to 13
         env:
           ROTO_TEST_PROVIDER: DirectML (software)  # the runner has no graphics card
           ROTO_TEST_MODEL: models/sam2.1-tiny-512
