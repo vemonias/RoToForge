@@ -321,6 +321,12 @@ jobs:
           merge-multiple: true
       - run: |
           packaging/release-notes.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" > notes.md
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "RotoForge $GITHUB_REF_NAME" --notes-file notes.md RotoForge-*
+          export GH_REPO=$GITHUB_REPOSITORY
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then  # made on GitHub's release page, together with the tag
+            gh release upload "$GITHUB_REF_NAME" --clobber RotoForge-*
+            gh release edit "$GITHUB_REF_NAME" --title "RotoForge $GITHUB_REF_NAME" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "RotoForge $GITHUB_REF_NAME" --notes-file notes.md RotoForge-*
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
