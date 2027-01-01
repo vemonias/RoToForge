@@ -459,6 +459,7 @@ private slots:
         u.check();
         QTRY_COMPARE(found.size(), 1);
         QCOMPARE(u.release().version, "0.10.0");
+        QCOMPARE(u.release().notes, "- Faster **export**");  // not how to install
         u.download();
         QTRY_COMPARE(ready.size(), 1);
         QFile f(ready[0][0].toString());
