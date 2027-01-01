@@ -1,6 +1,7 @@
-torch
-transformers>=5.0
-onnx
+# The export uses internal parts of transformers, so newer versions can break it.
+torch==2.16.0
+transformers==5.27.1
+onnx==1.24.0
 onnxruntime
-onnxscript
+onnxscript==0.7.2
 numpy

@@ -37,7 +37,6 @@ public:
     void segment(const QString& clipId, const MediaInfo& media, const Layer& layer, int frame);
     quint64 track(const TrackRequest& r);
     void cancelTrack(quint64 id);
-    void cancelAll();
     bool isTracking() const { return m_tracking; }
 
     QString backendName() const;

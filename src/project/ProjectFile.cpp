@@ -163,7 +163,7 @@ bool ProjectFile::save(const Project& p, const QString& path, QString* error) {
             {"id", c.id}, {"name", c.name}, {"in", c.inFrame}, {"out", c.outFrame}, {"layers", layersJson(c.layers, blobs)}, {"versions", versions},
             {"media", QJsonObject{{"path", m.path}, {"relative", dir.relativeFilePath(m.path)}, {"sequence", m.isSequence}, {"w", m.width}, {"h", m.height},
                                   {"frames", m.frameCount}, {"fpsNum", m.fpsNum}, {"fpsDen", m.fpsDen}, {"bits", m.bitDepth}, {"alpha", m.hasAlpha},
-                                  {"audio", m.hasAudio}, {"float", m.isFloat}, {"codec", m.codec}}}});
+                                  {"audio", m.hasAudio}, {"float", m.isFloat}, {"codec", m.codec}, {"rotation", m.rotation}}}});
     }
     const QByteArray json = QJsonDocument(QJsonObject{{"clips", clips}, {"active", p.activeClip}}).toJson(QJsonDocument::Compact);
     QSaveFile f(path);
@@ -237,6 +237,7 @@ bool ProjectFile::load(const QString& path, Project& out, QString* error) {
         m.hasAudio = o["audio"].toBool();
         m.isFloat = o["float"].toBool();
         m.codec = o["codec"].toString();
+        m.rotation = o["rotation"].toInt() & 3;  // projects from before this was read keep their sideways masks
         if (m.width <= 0 || m.height <= 0 || m.frameCount <= 0) return fail("The project file is damaged");
         c.inFrame = std::clamp(v["in"].toInt(), 0, m.frameCount - 1);
         c.outFrame = std::clamp(v["out"].toInt(), c.inFrame, m.frameCount - 1);

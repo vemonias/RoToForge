@@ -80,7 +80,11 @@ void MediaPanel::menu(const QPoint& p) {
         const QString f = QFileDialog::getOpenFileName(this, "Relink " + c->name);
         if (f.isEmpty()) return;
         try {
-            const MediaInfo info = VideoReader(f, false).info();
+            MediaInfo info = VideoReader(f, false).info();
+            if (info.size() != c->media.size()) {  // an older project may hold this clip unrotated
+                info.rotation = c->media.rotation;
+                info = VideoReader(info, false).info();
+            }
             if (info.size() != c->media.size()) throw std::runtime_error("The new file has different dimensions, so existing masks would not fit.");
             m_app.doc.relink(id, info);
         } catch (const std::exception& e) {

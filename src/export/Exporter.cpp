@@ -31,6 +31,7 @@ int Exporter::missingFrames(const Clip& c, int first, int last) {
 }
 
 static float toLinear(float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); }
+static float toSrgb(float v) { return v <= 0.0031308f ? 12.92f * v : 1.055f * std::pow(std::min(v, 1.f), 1 / 2.4f) - 0.055f; }
 
 cv::Mat Exporter::compose(const cv::Mat& src, const QVector<Layer>& layers, int frame, const ExportSettings& s, bool srcLinear, const cv::Mat& guide) {
     const bool wantFloat = s.formatId == "exr";
@@ -44,6 +45,8 @@ cv::Mat Exporter::compose(const cv::Mat& src, const QVector<Layer>& layers, int 
     for (int i = 0; i < 256; ++i) lut8[i] = toLinear(i / 255.f);
     const bool linearize = wantFloat && !srcLinear;
     if (linearize) for (float& b : bg) b = toLinear(b);
+    // The source's own transparency counts too. EXR stores colour already multiplied by it, other formats do not.
+    const bool multiplied = srcLinear && wantFloat;
     cv::parallel_for_({0, px.rows}, [&](const cv::Range& rg) {
         for (int y = rg.start; y < rg.end; ++y) {
             auto* p = px.ptr<cv::Vec4f>(y);
@@ -54,13 +57,16 @@ cv::Mat Exporter::compose(const cv::Mat& src, const QVector<Layer>& layers, int 
                 const float al = a[x];
                 if (s.content == ExportContent::Matte) { p[x] = {al, al, al, 1}; continue; }
                 if (linearize) for (int c = 0; c < 3; ++c) p[x][c] = s8 ? lut8[s8[x][c]] : toLinear(p[x][c]);
+                const float sa = std::clamp(p[x][3], 0.f, 1.f), both = al * sa, k = multiplied ? al : both;
+                if (srcLinear && !wantFloat && sa > 0 && sa < 1) for (int c = 0; c < 3; ++c) p[x][c] = toSrgb(toLinear(p[x][c]) / sa);
                 switch (s.content) {
                     case ExportContent::Foreground:
-                        if (s.premultiplied) for (int c = 0; c < 3; ++c) p[x][c] *= al;
-                        p[x][3] = al;
+                        if (s.premultiplied) for (int c = 0; c < 3; ++c) p[x][c] *= k;
+                        else if (multiplied && sa > 0) for (int c = 0; c < 3; ++c) p[x][c] /= sa;
+                        p[x][3] = both;
                         break;
                     case ExportContent::Composite:
-                        for (int c = 0; c < 3; ++c) p[x][c] = p[x][c] * al + bg[c] * (1 - al);
+                        for (int c = 0; c < 3; ++c) p[x][c] = p[x][c] * k + bg[c] * (1 - both);
                         p[x][3] = 1;
                         break;
                     default:

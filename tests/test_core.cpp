@@ -2,6 +2,7 @@
 #include "ai/Backend.h"
 #include <opencv2/imgproc.hpp>
 #include "mask/Render.h"
+#include "media/VideoReader.h"
 #include "mask/Shape.h"
 #include "project/Document.h"
 #include "project/ProjectFile.h"
@@ -207,6 +208,7 @@ private slots:
     void projectRoundTrip() {
         QTemporaryDir t;
         Clip c = demoClip();
+        c.media.rotation = 3;
         Layer s = splineLayer(shape::ellipse({10, 10, 50, 50}, 3));
         s.spline.points[1].keys[3].feather = 7.5;
         s.track[4] = QTransform(1, 0.1, 0.001, 0, 1, 0, 5, 6, 1);
@@ -237,6 +239,7 @@ private slots:
         QCOMPARE(o2.prompts[2].strokes, o.prompts[2].strokes);
         QCOMPARE(o2.prompts[2].base, o2.masks[2]);
         QCOMPARE(q.clips[0].versions.size(), 1);
+        QCOMPARE(q.clips[0].media.rotation, 3);
         // Damaged files are refused, never half-loaded.
         QFile file(path);
         QVERIFY(file.open(QIODevice::ReadWrite));
@@ -268,6 +271,34 @@ private slots:
         QVERIFY(ProjectFile::load(r.orphans()[0].file, q, nullptr));
         Recovery::discard(r.orphans()[0]);
         QCOMPARE(r.orphans().size(), 0);
+    }
+    void failedAutosaveIsTriedAgain() {
+        QTemporaryDir t;
+        const QString dir = t.filePath("recovery");
+        Document d;
+        Project p; p.clips = {demoClip()};
+        d.reset(p, "/orig.rotoforge");
+        d.markModified();
+        Recovery r(d, dir);
+        QVERIFY(QDir(dir).removeRecursively());  // as good as a full disk
+        r.saveNow();
+        r.waitForSave();
+        QVERIFY(!r.isCurrent());
+        QVERIFY(QDir().mkpath(dir));
+        r.saveNow();  // nothing was edited in between
+        r.waitForSave();
+        QVERIFY(r.isCurrent());
+        QCOMPARE(QDir(dir).entryList({"*.rotoforge"}).size(), 1);
+        r.clear();
+        QCOMPARE(QDir(dir).entryList({"*.rotoforge"}).size(), 0);
+    }
+    void gapsInSequences() {
+        QStringList l;
+        for (int i : {8, 9, 10, 15, 16, 18}) l << QString("/x/a_%1.png").arg(i, 4, 10, QChar('0'));
+        QCOMPARE(VideoReader::missingImages(l), "11-14, 17");
+        QCOMPARE(VideoReader::missingImages(l.mid(0, 3)), "");
+        QCOMPARE(VideoReader::missingImages({"/x/still.png"}), "");
+        QCOMPARE(VideoReader::missingImages({}), "");
     }
     void uncertaintyIsNotTransparency() {
         cv::Mat f(40, 40, CV_8U, cv::Scalar(0));

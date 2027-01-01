@@ -44,7 +44,7 @@ public:
 
     bool applyMask(const QString& clip, const QString& layer, int frame, const MaskPtr& mask, quint64 promptsHash, int generation);
     void applyBackground(const QString& clip, const QString& layer, int frame, const std::function<void(Layer&)>& fn);
-    void markStale(const QString& layer, int first, int last);
+    void setStale(const QString& clip, const QString& layer, int first, int last, bool on);
 
     void saveVersion(const QString& name);
     void restoreVersion(int index);

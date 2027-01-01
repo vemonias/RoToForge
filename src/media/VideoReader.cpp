@@ -130,9 +130,34 @@ struct VideoReader::Impl {
         if (r.num <= 0 || r.den <= 0) r = {25, 1};
         info.fpsNum = r.num;
         info.fpsDen = r.den;
+        setRotation(storedRotation(st));
         buildIndex();
         info.frameCount = int(pts.size());
         if (pts.empty()) throw MediaError("The file contains no video frames");
+    }
+
+    // Phones store portrait video sideways, with a matrix that says how to turn it.
+    static int storedRotation(const AVStream* st) {
+        const int32_t* m = nullptr;
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(60, 31, 100)
+        const auto* par = st->codecpar;
+        if (auto* d = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX)) m = reinterpret_cast<const int32_t*>(d->data);
+#else
+        m = reinterpret_cast<const int32_t*>(av_stream_get_side_data(st, AV_PKT_DATA_DISPLAYMATRIX, nullptr));
+#endif
+        // shortcut: mirrored pictures are shown as stored, until someone has such a clip
+        if (!m || double(m[0]) * m[4] - double(m[1]) * m[3] <= 0) return 0;
+        return int(std::lround(-av_display_rotation_get(m) / 90)) & 3;
+    }
+    void setRotation(int r) {
+        if ((r ^ info.rotation) & 1) std::swap(info.width, info.height);
+        info.rotation = r;
+    }
+    cv::Mat picture(PixelKind kind, int div) {
+        cv::Mat m = convert(kind, div);
+        static const int turns[] = {cv::ROTATE_90_CLOCKWISE, cv::ROTATE_180, cv::ROTATE_90_COUNTERCLOCKWISE};
+        if (info.rotation) cv::rotate(m, m, turns[info.rotation - 1]);
+        return m;
     }
 
     // Reads packet headers only (no decoding), so frame numbers are exact even with variable
@@ -282,6 +307,7 @@ VideoReader::VideoReader(const QString& path, bool hw) : d(std::make_unique<Impl
 VideoReader::VideoReader(const MediaInfo& i, bool hw) : VideoReader(i.path, hw) {
     // The user can override a sequence's frame rate, which the files do not store.
     if (i.isSequence) d->info.fpsNum = i.fpsNum, d->info.fpsDen = i.fpsDen;
+    else d->setRotation(i.rotation);
 }
 VideoReader::~VideoReader() = default;
 const MediaInfo& VideoReader::info() const { return d->info; }
@@ -312,7 +338,7 @@ cv::Mat VideoReader::read(int f, PixelKind kind, int div) {
     } else if (d->s->hwName) {
         try {
             d->locate(f);
-            if (d->next == f) return d->convert(kind, div);
+            if (d->next == f) return d->picture(kind, div);
         } catch (const MediaError&) {
         }
         d->useCpu();  // for the rest of this clip
@@ -320,7 +346,7 @@ cv::Mat VideoReader::read(int f, PixelKind kind, int div) {
     } else {
         d->locate(f);
     }
-    return d->convert(kind, div);
+    return d->picture(kind, div);
 }
 
 QString VideoReader::fileVersion(const QString& path) {
@@ -331,6 +357,20 @@ QString VideoReader::fileVersion(const QString& path) {
         h.addData(QString("%1 %2\n").arg(i.size()).arg(i.lastModified().toMSecsSinceEpoch()).toLatin1());
     }
     return h.result().toHex();
+}
+QString VideoReader::missingImages(const QStringList& files) {
+    static const QRegularExpression re("(\\d+)$");
+    QStringList gaps;
+    qlonglong last = -1;
+    for (auto& f : files) {
+        const auto m = re.match(QFileInfo(f).completeBaseName());
+        if (!m.hasMatch()) return {};
+        const qlonglong n = m.captured(1).toLongLong();
+        if (last >= 0 && n > last + 1) gaps << (n == last + 2 ? QString::number(n - 1) : QString("%1-%2").arg(last + 1).arg(n - 1));
+        last = n;
+    }
+    const int more = int(gaps.size()) - 5;
+    return gaps.mid(0, 5).join(", ") + (more > 0 ? QString(" and %1 more gaps").arg(more) : QString());
 }
 QStringList VideoReader::findSequence(const QString& path) {
     static const QStringList exts = {"png", "exr", "jpg", "jpeg", "tif", "tiff", "dpx", "bmp"};

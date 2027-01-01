@@ -130,9 +130,10 @@ struct MediaInfo {
     int fpsNum = 25, fpsDen = 1;
     int bitDepth = 8;
     bool hasAlpha = false, hasAudio = false, isFloat = false;
+    int rotation = 0;  // clockwise quarter turns applied to the stored picture; width and height are as shown
     QString codec;
     QString version;  // changes when the file's contents do; not saved
-    QString cacheKey() const { return path + "|" + version; }
+    QString cacheKey() const { return path + "|" + version + "|" + QString::number(rotation); }
     double fps() const { return fpsDen ? double(fpsNum) / fpsDen : 25; }
     QSize size() const { return {width, height}; }
 };

@@ -47,7 +47,6 @@ public:
     void setSource(const MediaInfo& info);
     void clearSource();
     void setHardwareDecode(bool on) { m_hw = on; }
-    bool hardwareDecode() const { return m_hw; }
     // Frame to show now; frames ahead in `direction` are then decoded in the background.
     void request(int frame, int div, int direction, int first, int last);
     cv::Mat cached(int frame, int div) const;

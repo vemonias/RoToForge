@@ -206,13 +206,15 @@ void Document::applyBackground(const QString& clipId, const QString& layerId, in
     markModified();
     if (clipId == m_project.activeClip) emit frameDataChanged(frame);
 }
-void Document::markStale(const QString& layerId, int first, int last) {
-    Clip* c = mutableClip(m_project.activeClip);
+void Document::setStale(const QString& clipId, const QString& layerId, int first, int last, bool on) {
+    Clip* c = mutableClip(clipId);
     Layer* l = c ? c->layer(layerId) : nullptr;
     if (!l) return;
-    for (int f : l->masks.keys())
-        if (f >= first && f <= last && !l->prompts.contains(f)) l->stale.insert(f);
-    emit frameDataChanged(-1);
+    if (!on) l->stale.removeIf([&](int f) { return f >= first && f <= last; });
+    else
+        for (int f : l->masks.keys())
+            if (f >= first && f <= last && !l->prompts.contains(f)) l->stale.insert(f);
+    if (clipId == m_project.activeClip) emit frameDataChanged(-1);
 }
 
 void Document::saveVersion(const QString& name) {

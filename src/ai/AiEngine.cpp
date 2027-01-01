@@ -69,14 +69,6 @@ void AiEngine::cancelTrack(quint64 id) {
     }
     cv.notify_all();
 }
-void AiEngine::cancelAll() {
-    {
-        std::lock_guard g(m);
-        m_segments.clear();
-        for (quint64 i = 1; i < m_nextId; ++i) m_cancelled.insert(i);
-    }
-    cv.notify_all();
-}
 QString AiEngine::backendName() const { std::lock_guard g(m); return m_name; }
 QString AiEngine::device() const { std::lock_guard g(m); return m_device; }
 

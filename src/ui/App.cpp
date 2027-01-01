@@ -82,9 +82,11 @@ App::App(const QString& dataDir, QObject* parent)
         emit progress(m_trackIsCorrection ? "Updating nearby frames" : "Tracking", done, total,
                       fps > 0 ? QString("%1 frames/s, %2 s left").arg(fps, 0, 'f', fps < 10 ? 1 : 0).arg(std::ceil(eta)) : QString("Preparing"));
     });
-    connect(&ai, &AiEngine::trackFinished, this, [this](quint64 id, QString e, bool) {
+    connect(&ai, &AiEngine::trackFinished, this, [this](quint64 id, QString e, bool cancelled) {
         if (id != m_trackId) return;
         m_trackId = 0;
+        // It stops early once masks no longer change: the frames it did not visit are fine as they are.
+        if (m_trackIsCorrection && e.isEmpty() && !cancelled) doc.setStale(m_trackRequest.clipId, m_trackRequest.layers[0].id, m_staleFirst, m_staleLast, false);
         emit progress({}, 0, 0, {});
         if (!e.isEmpty()) emit message(e, true);
     });
@@ -183,6 +185,7 @@ bool App::openProject(const QString& path, QString* error, bool recovered) {
 bool App::saveProject(const QString& path, QString* error) {
     if (!ProjectFile::save(doc.project(), path, error)) return false;
     doc.setSaved(path);
+    recovery->clear();  // older than the file just saved
     QStringList r = recentProjects();
     r.removeAll(path);
     r.prepend(path);
@@ -482,7 +485,9 @@ void App::startCorrection() {
         if (k < r.start) lo = std::max(lo, k);
         if (k > r.start) hi = std::min(hi, k);
     }
-    doc.markStale(l->id, lo, hi);
+    doc.setStale(c->id, l->id, lo, hi, true);
+    m_staleFirst = lo;
+    m_staleLast = hi;
     m_trackIsCorrection = true;
     m_trackRequest = r;
     m_trackId = ai.track(r);
@@ -492,13 +497,15 @@ void App::startCorrection() {
 void App::trackObjects(bool fwd, bool back) {
     auto* c = doc.clip();
     if (!c) return;
+    // The selected object, or every object when something else is selected.
+    const Layer* s = selectedLayer();
+    const bool one = s && s->kind == LayerKind::Object && !s->prompts.isEmpty();
+    if (one && !requireLayer(s, "track")) return;
     pause();
     m_correctionTimer.stop();
     cancelTracking();
-    // The selected object, or every object when something else is selected.
     QStringList ids;
-    const Layer* s = selectedLayer();
-    if (s && s->kind == LayerKind::Object && !s->prompts.isEmpty()) ids << s->id;
+    if (one) ids << s->id;
     else
         for (auto& l : c->layers)
             if (l.kind == LayerKind::Object && !l.prompts.isEmpty() && !l.locked) ids << l.id;

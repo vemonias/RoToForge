@@ -164,6 +164,7 @@ private:
     quint64 m_trackId = 0;
     TrackRequest m_trackRequest;
     bool m_trackIsCorrection = false;
+    int m_staleFirst = 0, m_staleLast = 0;  // frames the running correction may change
     struct Correction { QString layer; int frame = 0; bool extend = false, forward = true, backward = true; int first = 0, last = 0; } m_correction;
     QTimer m_correctionTimer;
     QVector<Layer> m_motionLayers;

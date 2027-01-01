@@ -3,6 +3,7 @@
 #pragma once
 #include <QLockFile>
 #include <QTimer>
+#include <atomic>
 #include <future>
 #include "project/Document.h"
 
@@ -18,6 +19,8 @@ public:
     void setInterval(int seconds);
     void saveNow();  // in the background, if anything changed
     void waitForSave();
+    bool isCurrent() const { return m_savedChange == m_doc.changeCount(); }  // the last save worked and nothing changed since
+    void clear();  // the work is safe elsewhere: removes this instance's recovery file
 signals:
     void saved(bool ok, QString error);
 
@@ -26,7 +29,7 @@ private:
     QString m_dir, m_base;
     std::unique_ptr<QLockFile> m_lock;
     QTimer m_timer;
-    quint64 m_savedChange = 0;
+    std::atomic<quint64> m_savedChange{0};
     std::future<void> m_job;
 };
 }  // namespace roto

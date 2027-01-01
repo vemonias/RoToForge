@@ -125,6 +125,25 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(layer()->stale.isEmpty() && !app->aiTracking() && layer()->masks[11] != before[11] && layer()->masks[9] != before[9], 30000);
         QCOMPARE(layer()->masks.size(), N);
     }
+    void convergedCorrectionLeavesNothingWaiting() {
+        click(centre(0));
+        QTRY_VERIFY(layer() && layer()->masks.contains(0));
+        act("track")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(layer()->masks.size(), N, 30000);
+        QTRY_VERIFY(!app->aiTracking());
+        app->setFrame(2);
+        QTRY_COMPARE(app->shownFrame(), 2);
+        click(centre(2));  // changes next to nothing, so the update stops early
+        QTRY_VERIFY(!layer()->stale.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!app->aiTracking(), 20000);
+        QVERIFY(layer()->stale.isEmpty());
+
+        app->doc.edit("Lock", [](Clip& c) { c.layers[0].locked = true; });
+        const int generation = layer()->trackGeneration;
+        act("track")->trigger();
+        QVERIFY(!app->aiTracking());
+        QCOMPARE(layer()->trackGeneration, generation);
+    }
     void splineEditing() {
         QTest::mouseClick(win->findChildren<QPushButton*>("modeButton").last(), Qt::LeftButton);
         QCOMPARE(app->mode(), Mode::Advanced);
@@ -332,8 +351,12 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(layer()->masks.size(), N, 30000);
         QString e;
         const QString p = dir.filePath("p.rotoforge");
+        app->recovery->saveNow();
+        app->recovery->waitForSave();
+        QVERIFY(app->recovery->isCurrent());
         QVERIFY2(app->saveProject(p, &e), qPrintable(e));
         QVERIFY(!app->doc.isModified());
+        QVERIFY(QDir(dir.filePath("data/recovery")).entryList({"*.rotoforge"}).isEmpty());  // it would be older than the save
         app->newProject();
         QVERIFY(!app->doc.clip());
         QVERIFY2(app->openProject(p, &e), qPrintable(e));

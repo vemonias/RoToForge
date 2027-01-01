@@ -14,9 +14,12 @@ Recovery::Recovery(Document& doc, const QString& dir, QObject* p) : QObject(p), 
     connect(&m_timer, &QTimer::timeout, this, &Recovery::saveNow);
 }
 Recovery::~Recovery() {
+    clear();
+    m_lock->unlock();
+}
+void Recovery::clear() {
     waitForSave();
     for (const char* e : {".rotoforge", ".txt"}) QFile::remove(m_base + e);
-    m_lock->unlock();
 }
 void Recovery::waitForSave() { if (m_job.valid()) m_job.wait(); }
 void Recovery::setInterval(int s) { s > 0 ? m_timer.start(s * 1000) : m_timer.stop(); }
@@ -49,6 +52,7 @@ void Recovery::saveNow() {
     m_job = std::async(std::launch::async, [this, p = m_doc.project(), base = m_base, orig = m_doc.path()] {
         QString err;
         const bool ok = ProjectFile::save(p, base + ".rotoforge", &err);
+        if (!ok) m_savedChange = 0;  // try again at the next autosave
         QFile t(base + ".txt");
         if (t.open(QIODevice::WriteOnly)) t.write(orig.toUtf8());
         emit saved(ok, err);

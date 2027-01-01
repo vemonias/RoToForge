@@ -436,7 +436,7 @@ void MainWindow::syncTitle() {
     setWindowModified(m_app.doc.isModified());
 }
 void MainWindow::importFiles(const QStringList& paths) {
-    QStringList failed;
+    QStringList failed, gaps;
     QSet<QString> seen;
     for (const QString& p : paths) {
         if (p.endsWith(QString(".") + ProjectFile::kExtension)) {
@@ -450,7 +450,9 @@ void MainWindow::importFiles(const QStringList& paths) {
         QString e;
         if (!m_app.importMedia(key, &e)) failed << QFileInfo(p).fileName() + ": " + e;
         else m_app.settings.setValue("importDir", QFileInfo(p).absolutePath());
+        if (const QString g = VideoReader::missingImages(seq); e.isEmpty() && !g.isEmpty()) gaps << QFileInfo(key).fileName() + ": " + g;
     }
+    if (!gaps.isEmpty()) QMessageBox::warning(this, "Import", "Some images are missing. The clip skips them, so later frames come too early:\n\n" + gaps.join("\n"));
     if (!failed.isEmpty()) QMessageBox::warning(this, "Import", "Some files could not be imported:\n\n" + failed.join("\n"));
 }
 void MainWindow::openPath(const QString& p) {
@@ -501,7 +503,7 @@ bool MainWindow::offerRecovery() {
             if (m_app.openProject(o.file, &e, true)) {
                 m_app.recovery->saveNow();  // this session's own recovery file exists before the old one goes
                 m_app.recovery->waitForSave();
-                Recovery::discard(o);
+                if (m_app.recovery->isCurrent()) Recovery::discard(o);
                 return true;
             } else {
                 QMessageBox::critical(this, "Recover work", "The recovery file could not be read: " + e);

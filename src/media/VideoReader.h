@@ -27,6 +27,7 @@ public:
     static cv::Size scaledSize(QSize full, int div);
     static QString fileVersion(const QString& path);  // from size and modification time, of every image in a sequence
     static QStringList findSequence(const QString& path);  // empty when not a numbered sequence
+    static QString missingImages(const QStringList& sequence);  // such as "11-14, 20"; empty when none is missing
 
 private:
     struct Impl;

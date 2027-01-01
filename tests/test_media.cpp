@@ -65,6 +65,52 @@ private slots:
         QVERIFY(meanDiff(CachedReader(after, cache, false).get(0, 1), grey) < 2);
         QCOMPARE(VideoReader::fileVersion(p), after.version);
     }
+    void turnsPhoneVideoUpright() {
+        const QString p = write(t.filePath("phone.mov"), "qtrle", 3);
+        const cv::Mat stored = VideoReader(p, false).read(1);
+        QFile f(p);
+        QVERIFY(f.open(QIODevice::ReadWrite));
+        const QByteArray all = f.readAll();
+        QVERIFY(f.seek(all.indexOf("tkhd") + 44));  // the picture's matrix, as an iPhone held upright writes it
+        QDataStream s(&f);
+        for (qint32 v : {0, 1 << 16, 0, -(1 << 16), 0, 0, H << 16, 0, 1 << 30}) s << v;
+        f.close();
+        VideoReader r(p, false);
+        QCOMPARE(r.info().size(), QSize(H, W));
+        cv::Mat want;
+        cv::rotate(stored, want, cv::ROTATE_90_CLOCKWISE);
+        QCOMPARE(cv::norm(r.read(1), want, cv::NORM_INF), 0.0);
+        QCOMPARE(r.read(1, PixelKind::Rgba8, 2).size(), VideoReader::scaledSize({H, W}, 2));
+        MediaInfo old = r.info();  // a project made before rotation was read
+        old.rotation = 0;
+        VideoReader sideways(old, false);
+        QCOMPARE(sideways.info().size(), QSize(W, H));
+        QCOMPARE(cv::norm(sideways.read(1), stored, cv::NORM_INF), 0.0);
+    }
+    void keepsSourceTransparency() {
+        Layer all;
+        all.spline = shape::rectangle({-50, -50, 200, 200}, 0);
+        auto at = [&](const cv::Mat& src, const ExportSettings& s, bool linear) {
+            const cv::Mat o = Exporter::compose(src, {all}, 0, s, linear, src);
+            cv::Mat f;
+            o.convertTo(f, CV_32F, o.depth() == CV_8U ? 1 / 255.0 : 1);
+            return f.at<cv::Vec4f>(8, 8);
+        };
+        auto near = [](cv::Vec4f v, float c, float a) { return std::abs(v[0] - c) < 0.01f && std::abs(v[3] - a) < 0.01f; };
+        const cv::Mat straight(16, 16, CV_8UC4, cv::Scalar(204, 204, 204, 128)), exr(16, 16, CV_32FC4, cv::Scalar(0.25, 0.25, 0.25, 0.5));
+        ExportSettings s;  // 8 bit, not premultiplied
+        s.bitDepth = 8;
+        QVERIFY(near(at(straight, s, false), 0.8f, 0.5f));
+        s.premultiplied = true;
+        QVERIFY(near(at(straight, s, false), 0.4f, 0.5f));
+        s.content = ExportContent::Composite;  // over black
+        QVERIFY(near(at(straight, s, false), 0.4f, 1));
+        s.content = ExportContent::Foreground;
+        s.formatId = "exr";
+        QVERIFY(near(at(exr, s, true), 0.25f, 0.5f));  // EXR colour is already multiplied
+        s.premultiplied = false;
+        QVERIFY(near(at(exr, s, true), 0.5f, 0.5f));
+    }
     void failedOpenIsAnError() {  // used to crash while cleaning up
         WriterConfig c;
         c.path = t.filePath("folder.mov");
