@@ -13,11 +13,13 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSet>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTextBrowser>
 #include <QUrl>
 #include "ui/Widgets.h"
 
@@ -255,7 +257,9 @@ PreferencesDialog::PreferencesDialog(App& a, const QList<QAction*>& actions, QWi
     auto* as = spin("autosaveSeconds", 60, 0, 3600, " s");
     as->setSpecialValueText("Off");
     gen->addRow("Autosave every", as);
+    auto* updates = check("checkUpdates", true, "Look for a new version once a day");
     gen->addRow(dimLabel("Autosave writes a separate recovery file. Your project file changes only when you save."));
+    gen->addRow("", updates);
 
     auto* keys = new QTableWidget(actions.size(), 2);
     keys->setHorizontalHeaderLabels({"Command", "Shortcut"});
@@ -300,11 +304,64 @@ PreferencesDialog::PreferencesDialog(App& a, const QList<QAction*>& actions, QWi
         s.setValue("modelFolder", folder->text());
         s.setValue("cacheDir", dir->text());
         for (auto* x : {memory, fc, mc, ac, dc, as}) s.setValue(x->objectName(), x->value());
-        for (auto* x : {hw, disk, cl}) s.setValue(x->objectName(), x->isChecked());
+        for (auto* x : {hw, disk, cl, updates}) s.setValue(x->objectName(), x->isChecked());
         a.recovery->setInterval(as->value());
         MaskRenderer::setUseOpenCL(cl->isChecked());
         if (aiState() != before) a.applyAiSettings();  // reloading a model is slow, so only when needed
         accept();
     });
+}
+
+UpdateDialog::UpdateDialog(Updater& u, QWidget* p) : QDialog(p) {
+    const auto& r = u.release();
+    const bool can = !r.download.isEmpty() && !Updater::installedPackage().isEmpty();
+    setWindowTitle("Update");
+    resize(520, 360);
+    auto* v = new QVBoxLayout(this);
+    v->addWidget(new QLabel(QString("<b>RotoForge %1 is available.</b> You have %2.").arg(r.version.toHtmlEscaped(), QCoreApplication::applicationVersion())));
+    auto* notes = new QTextBrowser;
+    notes->setOpenExternalLinks(true);
+    notes->setMarkdown(r.notes);
+    v->addWidget(notes, 1);
+    auto* state = new QLabel(can ? "The app closes, installs the new version and opens again. It asks first if anything is unsaved." : "This copy cannot update itself. Download the new version from the release page.");
+    state->setWordWrap(true);
+    v->addWidget(state);
+    auto* bar = new QProgressBar;
+    bar->hide();
+    v->addWidget(bar);
+    auto* bb = new QDialogButtonBox;
+    auto* go = bb->addButton(can ? "Update now" : "Open release page", QDialogButtonBox::ActionRole);
+    auto* later = bb->addButton("Later", QDialogButtonBox::RejectRole);
+    go->setDefault(true);
+    v->addWidget(bb);
+    connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(go, &QPushButton::clicked, this, [=, this, &u] {
+        if (!can) {
+            QDesktopServices::openUrl(u.release().page);
+            return accept();
+        }
+        go->setEnabled(false);
+        later->setText("Cancel");
+        state->setText("Downloading...");
+        bar->setRange(0, 0);
+        bar->show();
+        u.download();
+    });
+    connect(&u, &Updater::progress, this, [=](qint64 done, qint64 total) {
+        if (total <= 0) return;
+        bar->setRange(0, 1000);
+        bar->setValue(int(done * 1000 / total));
+    });
+    connect(&u, &Updater::failed, this, [=](QString why) {
+        state->setText(why);
+        bar->hide();
+        later->setText("Later");
+        go->setEnabled(true);
+    });
+    connect(&u, &Updater::ready, this, [this](QString f) {
+        file = f;
+        accept();
+    });
+    connect(this, &QDialog::rejected, &u, &Updater::cancel);
 }
 }  // namespace roto

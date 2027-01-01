@@ -9,6 +9,8 @@
 #include "project/ProjectFile.h"
 #include "project/Recovery.h"
 #include "track/Tracker.h"
+#include "HttpServer.h"
+#include "ui/Updater.h"
 using namespace roto;
 
 static double area(const cv::Mat& m) { return cv::sum(m)[0]; }
@@ -365,6 +367,49 @@ private slots:
         QCOMPARE(a.at<float>(20, 20), 1.f);
         QCOMPARE(a.at<float>(3, 3), 0.f);
         QVERIFY(a.at<float>(9, 15) > 0.1f && a.at<float>(9, 15) < 0.9f);
+    }
+    void updateIsFoundAndChecked() {
+        QTemporaryDir t;
+        HttpServer web;
+        Updater u(QUrl(web.url("/latest")), "0.9.0", t.filePath("update"));
+        QSignalSpy found(&u, &Updater::found), none(&u, &Updater::upToDate), bad(&u, &Updater::failed), ready(&u, &Updater::ready);
+        u.check();  // nothing published
+        QTRY_COMPARE(bad.size(), 1);
+
+        const QByteArray package(300000, 'x'), sha = QCryptographicHash::hash(package, QCryptographicHash::Sha256).toHex();
+        for (const char* v : {"0.9.0", "0.8.9", "0.9"}) {
+            web.release(v, package, sha, Updater::packageSuffix());
+            none.clear();
+            u.check();
+            QTRY_COMPARE(none.size(), 1);
+        }
+        QCOMPARE(found.size(), 0);
+
+        web.release("0.10.0", package, sha, Updater::packageSuffix());  // a later version, though earlier in the alphabet
+        u.check();
+        QTRY_COMPARE(found.size(), 1);
+        QCOMPARE(u.release().version, "0.10.0");
+        u.download();
+        QTRY_COMPARE(ready.size(), 1);
+        QFile f(ready[0][0].toString());
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), package);
+        f.close();
+        QVERIFY(!Updater::install(f.fileName(), false).isEmpty());  // a test program is no installed package
+
+        web.pages["/package"] = QByteArray(300000, 'y');  // not what the release promised
+        u.download();
+        QTRY_COMPARE(bad.size(), 2);
+        QCOMPARE(ready.size(), 1);
+        QVERIFY(!QFile::exists(f.fileName()));
+
+        web.release("1.0.0", package, sha, ".zip");  // nothing for this system: only the page can be offered
+        u.check();
+        QTRY_COMPARE(found.size(), 2);
+        QVERIFY(u.release().download.isEmpty() && !u.release().page.isEmpty());
+        web.pages["/latest"] = "<html>";
+        u.check();
+        QTRY_COMPARE(bad.size(), 3);
     }
 };
 QTEST_MAIN(TestCore)

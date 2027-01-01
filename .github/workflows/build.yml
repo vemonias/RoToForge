@@ -25,6 +25,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: The tag must match the version in CMakeLists.txt
+        if: startsWith(github.ref, 'refs/tags/')  # otherwise the app would offer the same update again and again
+        run: grep -q "^project(RotoForge VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
       - uses: actions/cache@v4
         id: model
         with:
@@ -226,7 +229,10 @@ jobs:
           - { os: windows, runner: windows-2022 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    env:
+      PYTHONUTF8: 1
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: installer-${{ matrix.os }}
@@ -236,7 +242,12 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends xvfb libgl1-mesa-dri libegl1 libgl1
           chmod +x *.AppImage
-          APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a -s "-screen 0 1600x1200x24" ./*.AppImage --self-test result.txt || code=$?
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          cp *.AppImage installed  # then let it update itself to the same package, after changing it
+          echo extra >> installed
+          xvfb-run -a -s "-screen 0 1600x1200x24" python3 packaging/try-update.py *.AppImage ./installed
+          cmp *.AppImage installed
+          xvfb-run -a -s "-screen 0 1600x1200x24" ./installed --self-test result.txt || code=$?
           cat result.txt
           exit ${code:-0}
       - name: macOS
@@ -245,6 +256,10 @@ jobs:
           hdiutil attach -nobrowse -mountpoint /tmp/dmg *.dmg
           cp -R /tmp/dmg/RotoForge.app /Applications/
           hdiutil detach /tmp/dmg
+          rm /Applications/RotoForge.app/Contents/Resources/icon.icns  # the update must bring it back
+          python3 packaging/try-update.py *.dmg /Applications/RotoForge.app/Contents/MacOS/rotoforge
+          test -f /Applications/RotoForge.app/Contents/Resources/icon.icns
+          ls -d /Applications/RotoForge*
           /Applications/RotoForge.app/Contents/MacOS/rotoforge --self-test result.txt || code=$?
           cat result.txt
           exit ${code:-0}
@@ -260,7 +275,13 @@ jobs:
           Start-Process -Wait $setup '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/LOG=$PWD\setup.log"
           $app = "$env:LOCALAPPDATA\Programs\RotoForge"
           if (-not (Test-Path "$app\rotoforge.exe")) { Get-Content setup.log; exit 1 }
+          $python = (Get-Command python).Source
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item "$app\THIRD-PARTY.md"  # the update must bring it back
+          & $python packaging\try-update.py $setup "$app\rotoforge.exe"
+          if ($LASTEXITCODE) { exit 1 }
+          for ($i = 0; $i -lt 120 -and (-not (Test-Path "$app\THIRD-PARTY.md") -or (Get-Process *setup* -ErrorAction Ignore)); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path "$app\THIRD-PARTY.md")) { 'The update did not install'; exit 1 }
           $p = Start-Process -PassThru "$app\rotoforge.exe" '--self-test', "$PWD\result.txt"
           if (-not $p.WaitForExit(120000)) { $p.Kill(); 'It did not finish'; exit 1 }
           Get-Content result.txt

@@ -2,6 +2,7 @@
 #include <QAction>
 #include <QDialog>
 #include "ui/App.h"
+#include "ui/Updater.h"
 class QComboBox; class QSpinBox; class QCheckBox; class QLineEdit; class QLabel; class QPushButton; class QKeySequenceEdit;
 
 namespace roto {
@@ -28,5 +29,13 @@ class PreferencesDialog : public QDialog {
     Q_OBJECT
 public:
     PreferencesDialog(App& app, const QList<QAction*>& actions, QWidget* parent = nullptr);
+};
+
+// Shows what is new, and downloads it when asked.
+class UpdateDialog : public QDialog {
+    Q_OBJECT
+public:
+    explicit UpdateDialog(Updater& updater, QWidget* parent = nullptr);
+    QString file;  // the finished download
 };
 }  // namespace roto
