@@ -41,6 +41,12 @@ class TestUi : public QObject {
 
 private slots:
     void initTestCase() {
+        if (!Viewer::openGlWorks() && qEnvironmentVariableIsSet("ROTO_REQUIRE_GL")) {
+            QOpenGLContext c;
+            const bool ok = c.create();
+            QFAIL(qPrintable(QString("No OpenGL 3.3: created %1, version %2.%3, platform %4").arg(ok)
+                                 .arg(c.format().majorVersion()).arg(c.format().minorVersion()).arg(qApp->platformName())));
+        }
         if (!Viewer::openGlWorks()) QSKIP("These tests need a display with OpenGL 3.3, for example xvfb-run");
         theme::apply(*qApp);
         clip = write(dir.filePath("clip.mov"), "qtrle");

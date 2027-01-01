@@ -57,6 +57,10 @@ if(WIN32)
   set_target_properties(onnxruntime_ext PROPERTIES
     IMPORTED_IMPLIB "${_lib}/onnxruntime.lib" IMPORTED_LOCATION "${_lib}/onnxruntime.dll")
 elseif(APPLE)
+  # The library's install name is libonnxruntime.1.dylib; the package only holds the unversioned file.
+  if(NOT EXISTS "${_lib}/libonnxruntime.1.dylib")
+    file(CREATE_LINK "libonnxruntime.dylib" "${_lib}/libonnxruntime.1.dylib" SYMBOLIC)
+  endif()
   set_target_properties(onnxruntime_ext PROPERTIES IMPORTED_LOCATION "${_lib}/libonnxruntime.dylib")
 else()
   # The library's SONAME is libonnxruntime.so.1; the package only holds the unversioned file.
