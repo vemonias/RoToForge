@@ -54,8 +54,15 @@ target_link_libraries(roto_ui PUBLIC roto_core Qt6::OpenGL Qt6::OpenGLWidgets Qt
 
 qt_add_executable(rotoforge src/app/main.cpp)
 target_link_libraries(rotoforge PRIVATE roto_ui)
-set_target_properties(rotoforge PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON)
+target_compile_definitions(rotoforge PRIVATE ROTO_VERSION="${PROJECT_VERSION}")
+qt_add_resources(rotoforge icon PREFIX / BASE packaging FILES packaging/icon.png)
+set_target_properties(rotoforge PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON
+  MACOSX_BUNDLE_BUNDLE_NAME RotoForge MACOSX_BUNDLE_GUI_IDENTIFIER io.github.vemonias.rotoforge
+  MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION} MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+  MACOSX_BUNDLE_ICON_FILE icon.icns)
 if(WIN32)
+  enable_language(RC)
+  target_sources(rotoforge PRIVATE packaging/windows.rc)
   add_custom_command(TARGET rotoforge POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
     ${ORT_RUNTIME_FILES} $<TARGET_FILE_DIR:rotoforge>)
 endif()

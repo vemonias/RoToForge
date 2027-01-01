@@ -599,7 +599,7 @@ void App::clearObject() {
 
 QStringList App::modelRoots() const {
     const QString exe = QCoreApplication::applicationDirPath();
-    QStringList r{settings.value("dataDir").toString() + "/models", exe + "/models", exe + "/../models", QDir::currentPath() + "/models"};
+    QStringList r{settings.value("dataDir").toString() + "/models", exe + "/models", exe + "/../models", exe + "/../Resources/models", QDir::currentPath() + "/models"};
     if (const QString u = settings.value("modelFolder").toString(); !u.isEmpty()) r.prepend(u);
     return r;
 }
