@@ -218,13 +218,10 @@ private slots:
     void cancelledTrackLeavesNothing() {
         QFETCH(bool, undo);
         app->addSpline(shape::ellipse({60, 66, 60, 60}, 0), "Ellipse");
-        int n = 0;
-        connect(&app->tracker, &MotionTracker::transformReady, this, [&] { ++n; });
-        app->trackMotion(TrackMethod::Planar, PlanarModel::Translation, N - 1);
-        QTRY_VERIFY(n >= 1);
         int shown = -1;  // length of the progress bar; 0 hides it
         connect(app.get(), &App::progress, this, [&](QString, int, int total, QString) { shown = total; });
-        QTest::qSleep(100);  // let results queue up
+        app->trackMotion(TrackMethod::Planar, PlanarModel::Translation, N - 1);
+        QTest::qSleep(300);  // no events are handled here, so results pile up in the queue at any speed
         if (undo) act("undo")->trigger(); else app->clearTrack();
         QTRY_VERIFY(!app->tracker.isRunning());
         QTest::qWait(50);
