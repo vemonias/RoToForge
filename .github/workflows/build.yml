@@ -302,7 +302,7 @@ jobs:
           for ($i = 1; $i -le 15; $i++) {  # a crash on one start in three has passed here before
             $p = Start-Process -PassThru "$app\rotoforge.exe" '--self-test', "$PWD\result.txt"
             $null = $p.Handle  # without this the exit code is lost
-            if (-not $p.WaitForExit(120000)) { $p.Kill(); "Start $i did not finish"; exit 1 }
+            if (-not $p.WaitForExit(30000)) { $p.Kill(); "Start $i did not finish"; exit 1 }  # normally a second or two
             if ($p.ExitCode -or $i -eq 15) { Get-Content result.txt }
             if ($p.ExitCode) { "start ${i}: exit code $($p.ExitCode)"; exit 1 }
           }
