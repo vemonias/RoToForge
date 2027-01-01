@@ -1,4 +1,8 @@
 #include "ui/MainWindow.h"
+#include <QLineEdit>
+#include <QKeyEvent>
+#include <QApplication>
+#include <QAbstractSpinBox>
 #include <QActionGroup>
 #include <QButtonGroup>
 #include <QCloseEvent>
@@ -34,6 +38,7 @@ MainWindow::MainWindow(App& a) : m_app(a) {
     resize(1600, 960);
     buildPanels();
     buildActions();
+    qApp->installEventFilter(this);
     buildToolbars();
     buildStatus();
     rebuildTools();
@@ -124,6 +129,18 @@ void MainWindow::resetLayout() {
     resizeDocks({f("Project"), f("Inspector")}, {260, 320}, Qt::Horizontal);
     resizeDocks({f("Project"), f("Masks")}, {200, 400}, Qt::Vertical);
     resizeDocks({f("Timeline")}, {230}, Qt::Vertical);
+}
+
+// Return also finishes a spline; while typing in a field it has to confirm the field instead.
+bool MainWindow::eventFilter(QObject* o, QEvent* e) {
+    if (e->type() == QEvent::ShortcutOverride && (qobject_cast<QLineEdit*>(o) || qobject_cast<QAbstractSpinBox*>(o))) {
+        const int k = static_cast<QKeyEvent*>(e)->key();
+        if (k == Qt::Key_Return || k == Qt::Key_Enter) {
+            e->accept();
+            return true;
+        }
+    }
+    return QMainWindow::eventFilter(o, e);
 }
 
 QAction* MainWindow::action(const QString& id, const QString& text, const QString& icon, const QKeySequence& key, const std::function<void()>& fn) {

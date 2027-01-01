@@ -17,6 +17,7 @@ public:
     Inspector* inspector() const { return m_inspector; }
 
 protected:
+    bool eventFilter(QObject* o, QEvent* e) override;
     void closeEvent(QCloseEvent* e) override;
 
 private:

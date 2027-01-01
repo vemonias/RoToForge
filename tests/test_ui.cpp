@@ -1,5 +1,7 @@
 // Drives the real main window with mouse and keyboard events.
 #include <QDockWidget>
+#include <QDoubleSpinBox>
+#include <QLabel>
 #include <QPushButton>
 #include <QSignalSpy>
 #include "TestClip.h"
@@ -221,6 +223,21 @@ private slots:
         QCOMPARE(app->frame(), N - 1);
         act("first")->trigger();
         QCOMPARE(app->frame(), 0);
+    }
+    void returnConfirmsTyping() {  // Return is also a shortcut
+        app->setMode(Mode::Advanced);
+        app->addSpline(shape::rectangle({50, 40, 100, 80}, 0), "Shape");
+        QDoubleSpinBox* feather = nullptr;
+        for (auto* s : win->findChildren<QDoubleSpinBox*>())
+            for (auto* l : s->parentWidget()->findChildren<QLabel*>())
+                if (l->text() == "Feather") feather = s;
+        QVERIFY(feather);
+        feather->setFocus();
+        feather->selectAll();
+        QTest::keyClicks(feather, "40");
+        QCOMPARE(layer()->feather, 0.0);
+        QTest::keyClick(feather, Qt::Key_Return);
+        QCOMPARE(layer()->feather, 40.0);
     }
     void frameChangeWhileMatteRenders() {  // a still shape shares one matte between frames
         app->setMode(Mode::Advanced);
