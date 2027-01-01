@@ -1,45 +1,337 @@
-name: Build
+# Builds the app and runs every test suite on each supported system.
+# macOS uses OpenCV 5; Linux and Windows use OpenCV 4.
+# Started by hand, or for a version tag such as v0.1.0, it also makes the installers and tries each on
+# a computer that has none of the libraries. A tag puts them in a draft release.
+name: Build and test
 on:
+  push:
+    paths-ignore: ["**.md"]
   workflow_dispatch:
 permissions:
-  actions: read
   contents: read
+concurrency:  # a newer push replaces a run that is still going
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ROTO_REQUIRE_GL: 1  # fail, rather than skip, if the window tests find no OpenGL
+  PACKAGE: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
+
 jobs:
-  crash:
-    runs-on: windows-2022
-    timeout-minutes: 20
-    env:
-      QT_OPENGL: software
-      MESA_GL_VERSION_OVERRIDE: 3.3COMPAT
-      MESA_GLSL_VERSION_OVERRIDE: 330
+  model:
+    name: AI model
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
+      - uses: actions/checkout@v4
+      - name: The tag must match the version in CMakeLists.txt
+        if: startsWith(github.ref, 'refs/tags/')  # otherwise the app would offer the same update again and again
+        run: grep -q "^project(RotoForge VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
+      - name: CHANGELOG.md must say what is new
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: packaging/release-notes.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+      - uses: actions/cache@v4
+        id: model
+        with:
+          path: models
+          key: model-tiny-512-${{ hashFiles('tools/*') }}
+      - uses: actions/setup-python@v5
+        if: steps.model.outputs.cache-hit != 'true'
+        with:
+          python-version: "3.12"
+      - name: Export
+        if: steps.model.outputs.cache-hit != 'true'
+        run: |
+          pip install --quiet --extra-index-url https://download.pytorch.org/whl/cpu -r tools/requirements.txt
+          python tools/export_sam2.py --size tiny --resolution 512
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model
+          path: models
+          retention-days: 1
+          if-no-files-found: error
+
+  linux:
+    name: Linux
+    needs: model
+    if: ${{ !cancelled() && needs.model.result != 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ninja-build pkg-config qt6-base-dev qt6-svg-dev libopencv-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev qt6-multimedia-dev xvfb libgl1-mesa-dri pocl-opencl-icd
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --target all bench
+      - name: Test
+        env:
+          OPENCV_OPENCL_DEVICE: ":CPU:"  # runs the OpenCL code without a GPU
+        run: xvfb-run -a -s "-screen 0 1600x1200x24" ctest --test-dir build --output-on-failure
       - uses: actions/download-artifact@v4
+        if: env.PACKAGE == 'true'
+        with:
+          name: model
+          path: models
+      - name: Make the installer
+        if: env.PACKAGE == 'true'
+        run: |
+          sudo apt-get install -yq qmake6 qt6-wayland file
+          version=$(sed -n 's/^project(RotoForge VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          packaging/linux.sh build models "dist/RotoForge-$version-linux-x86_64.AppImage"
+      - uses: actions/upload-artifact@v4
+        if: env.PACKAGE == 'true'
+        with:
+          name: installer-linux
+          path: dist/*
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+
+  macos:
+    name: macOS
+    needs: model
+    if: ${{ !cancelled() && needs.model.result != 'failure' }}
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libraries
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: brew install --quiet ninja pkgconf qt ffmpeg@7 opencv
+      - name: Configure
+        run: |
+          export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig"
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --target all bench
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - uses: actions/download-artifact@v4
+        if: env.PACKAGE == 'true'
+        with:
+          name: model
+          path: models
+      - name: Make the installer
+        if: env.PACKAGE == 'true'
+        run: |
+          version=$(sed -n 's/^project(RotoForge VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          packaging/macos.sh build models "dist/RotoForge-$version-macos-arm64.dmg"
+      - uses: actions/upload-artifact@v4
+        if: env.PACKAGE == 'true'
+        with:
+          name: installer-macos
+          path: dist/*
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+
+  windows:
+    name: Windows
+    needs: model
+    if: ${{ !cancelled() && needs.model.result != 'failure' }}
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      QT_VERSION: 6.8.3
+      OPENCV_VERSION: 4.10.0
+      DEPS: C:\deps
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: deps
+        with:
+          path: C:\deps
+          key: windows-deps-2-qt${{ env.QT_VERSION }}-cv${{ env.OPENCV_VERSION }}-ffmpeg7.1
+      - name: Install libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force $env:DEPS | Out-Null
+          pip install --quiet aqtinstall
+          # The default archives include the software OpenGL the window tests run on.
+          python -m aqt install-qt windows desktop $env:QT_VERSION win64_msvc2022_64 -m qtmultimedia -O "$env:DEPS\qt"
+          curl.exe -sSfL -o opencv.exe "https://github.com/opencv/opencv/releases/download/$env:OPENCV_VERSION/opencv-$env:OPENCV_VERSION-windows.exe"
+          7z x opencv.exe "-o$env:DEPS" -y | Out-Null
+          Remove-Item -Recurse -Force opencv.exe, "$env:DEPS\opencv\sources"
+          & "$env:CONDA\Scripts\conda.exe" create -q -y -p "$env:DEPS\ffmpeg" --override-channels -c conda-forge "ffmpeg=7.1" pkg-config
+      - uses: actions/cache/save@v4
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          path: C:\deps
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+      - name: Set paths
+        run: |
+          $ff = "$env:DEPS\ffmpeg\Library"
+          $qt = "$env:DEPS\qt\$env:QT_VERSION\msvc2022_64"
+          $cv = "$env:DEPS\opencv\build\x64\vc16"
+          "$qt\bin", "$cv\bin", "$ff\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "PKG_CONFIG_PATH=$ff\lib\pkgconfig" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "CMAKE_PREFIX_PATH=$qt;$env:DEPS\opencv\build" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Configure
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DROTO_ORT_FLAVOR=directml -DPKG_CONFIG_EXECUTABLE=C:/deps/ffmpeg/Library/bin/pkg-config.exe
+      - name: Build
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cmake --build build --target all bench
+      - name: Test
+        env:
+          QT_OPENGL: software  # the runner has no graphics driver
+          MESA_GL_VERSION_OVERRIDE: 3.3COMPAT  # Qt's old software renderer can do 3.3 but only offers 3.0
+          MESA_GLSL_VERSION_OVERRIDE: 330
+        run: |
+          ctest --test-dir build --output-on-failure
+          if ($LASTEXITCODE) {  # Windows test programs do not print to the log by themselves
+            Get-ChildItem "$env:DEPS\qt\$env:QT_VERSION\msvc2022_64\bin\opengl32sw.dll" -ErrorAction Continue
+            $env:QT_LOGGING_RULES = 'qt.qpa.gl=true'
+            .\build\test_ui.exe -o ui.txt,txt
+            Get-Content ui.txt
+            exit 1
+          }
+      - uses: actions/download-artifact@v4
+        if: env.PACKAGE == 'true'
+        with:
+          name: model
+          path: models
+      - name: Test the AI through DirectML
+        if: env.PACKAGE == 'true'
+        timeout-minutes: 40  # took 10 to 13
+        env:
+          ROTO_TEST_PROVIDER: DirectML (software)  # the runner has no graphics card
+          ROTO_TEST_MODEL: models/sam2.1-tiny-512
+          QTEST_FUNCTION_TIMEOUT: 900000
+        run: |
+          $p = Start-Process -PassThru -Wait -NoNewWindow .\build\test_ai.exe '-o', 'ai.txt,txt', 'segmentAndTrack', 'severalObjectsMatchOneByOne', 'samNetworkPlumbing'
+          Get-Content ai.txt
+          exit $p.ExitCode
+      - name: Make the installer
+        if: env.PACKAGE == 'true'
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          for /f "tokens=3" %%v in ('findstr /b "project(RotoForge" CMakeLists.txt') do pwsh -File packaging\windows.ps1 build models "%CD%\dist" %%v
+      - uses: actions/upload-artifact@v4
+        if: env.PACKAGE == 'true'
         with:
           name: installer-windows
-          run-id: 53164969687
-          github-token: ${{ github.token }}
-      - shell: pwsh
+          path: dist/*
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+
+  try:
+    name: Install on ${{ matrix.os }}
+    needs: [linux, macos, windows]
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, runner: ubuntu-24.04 }
+          - { os: macos, runner: macos-15 }
+          - { os: windows, runner: windows-2022 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-${{ matrix.os }}
+      - name: Linux
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends xvfb libgl1-mesa-dri libegl1 libgl1
+          chmod +x *.AppImage
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          cp *.AppImage installed  # then let it update itself to the same package, after changing it
+          echo extra >> installed
+          xvfb-run -a -s "-screen 0 1600x1200x24" python3 packaging/try-update.py *.AppImage ./installed
+          cmp *.AppImage installed
+          xvfb-run -a -s "-screen 0 1600x1200x24" ./installed --self-test result.txt || code=$?
+          cat result.txt
+          exit ${code:-0}
+      - name: macOS
+        if: matrix.os == 'macos'
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/dmg *.dmg
+          cp -R /tmp/dmg/RotoForge.app /Applications/
+          hdiutil detach /tmp/dmg
+          rm /Applications/RotoForge.app/Contents/Resources/icon.icns  # the update must bring it back
+          python3 packaging/try-update.py *.dmg /Applications/RotoForge.app/Contents/MacOS/rotoforge
+          test -f /Applications/RotoForge.app/Contents/Resources/icon.icns
+          ls -d /Applications/RotoForge*
+          /Applications/RotoForge.app/Contents/MacOS/rotoforge --self-test result.txt || code=$?
+          cat result.txt
+          exit ${code:-0}
+      - name: Windows
+        if: matrix.os == 'windows'
+        shell: pwsh
+        env:
+          QT_OPENGL: software
+          MESA_GL_VERSION_OVERRIDE: 3.3COMPAT
+          MESA_GLSL_VERSION_OVERRIDE: 330
         run: |
           $setup = (Get-Item *-setup.exe).FullName
-          Start-Process -Wait $setup '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER'
+          Start-Process -Wait $setup '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/LOG=$PWD\setup.log"
           $app = "$env:LOCALAPPDATA\Programs\RotoForge"
-          $k = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\rotoforge.exe'
-          New-Item -Force $k | Out-Null
-          New-ItemProperty $k DumpFolder -Value "$PWD\dumps" -PropertyType ExpandString | Out-Null
-          New-ItemProperty $k DumpType -Value 1 -PropertyType DWord | Out-Null
-          New-ItemProperty $k DumpCount -Value 50 -PropertyType DWord | Out-Null
-          $bad = 0
-          $clock = [Diagnostics.Stopwatch]::StartNew()
-          for ($i = 1; $i -le 60 -and $clock.Elapsed.TotalMinutes -lt 8; $i++) {
-            $t = [Diagnostics.Stopwatch]::StartNew()
-            $p = Start-Process -PassThru "$app\rotoforge.exe" '--self-test', "$PWD\r.txt"
-            $null = $p.Handle
-            if (-not $p.WaitForExit(120000)) { $p.Kill(); "run ${i}: hang"; $bad++; continue }
-            if ($p.ExitCode) { $bad++; 'run {0}: exit 0x{1:X8} after {2:n1} s' -f $i, $p.ExitCode, $t.Elapsed.TotalSeconds; Get-Content r.txt }
-          }
-          "RESULT $bad bad of $($i - 1)"
-          Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 5 -ErrorAction Ignore | ForEach-Object { $_.Message }
-          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
-          "cdb $(Test-Path $cdb)"
-          if (Test-Path $cdb) { Get-ChildItem dumps\*.dmp -ErrorAction Ignore | Select-Object -First 3 | ForEach-Object { & $cdb -z $_.FullName -y 'srv*C:\sym*https://msdl.microsoft.com/download/symbols' -c '.ecxr; kc 30; ~*kc 20; q' } }
-          exit 0
+          if (-not (Test-Path "$app\rotoforge.exe")) { Get-Content setup.log; exit 1 }
+          $python = (Get-Command python).Source
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item "$app\THIRD-PARTY.md"  # the update must bring it back
+          & $python packaging\try-update.py $setup "$app\rotoforge.exe"
+          if ($LASTEXITCODE) { exit 1 }
+          for ($i = 0; $i -lt 120 -and (-not (Test-Path "$app\THIRD-PARTY.md") -or (Get-Process *setup* -ErrorAction Ignore)); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path "$app\THIRD-PARTY.md")) { 'The update did not install'; exit 1 }
+          # CUDA cannot run without an NVIDIA card, but it can be downloaded, unpacked and loaded.
+          $p = Start-Process -PassThru "$app\rotoforge.exe" '--self-test', "$PWD\cuda.txt", '--test-cuda'
+          if (-not $p.WaitForExit(480000)) { $p.Kill(); 'The CUDA test did not finish'; exit 1 }
+          Get-Content cuda.txt
+          if ($p.ExitCode) { exit 1 }
+          $p = Start-Process -PassThru "$app\rotoforge.exe" '--self-test', "$PWD\result.txt"
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); 'It did not finish'; exit 1 }
+          Get-Content result.txt
+          if ($p.ExitCode) { "exit code $($p.ExitCode)"; exit 1 }
+          Start-Process -Wait "$app\unins000.exe" '/VERYSILENT'
+          if (Test-Path "$app\rotoforge.exe") { 'Uninstalling left the app behind'; exit 1 }
+
+  release:
+    name: Draft release
+    needs: try
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          merge-multiple: true
+      - run: |
+          packaging/release-notes.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" > notes.md
+          export GH_REPO=$GITHUB_REPOSITORY
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then  # made on GitHub's release page, together with the tag
+            gh release upload "$GITHUB_REF_NAME" --clobber RotoForge-*
+            gh release edit "$GITHUB_REF_NAME" --title "RotoForge $GITHUB_REF_NAME" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "RotoForge $GITHUB_REF_NAME" --notes-file notes.md RotoForge-*
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
