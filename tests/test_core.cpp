@@ -46,6 +46,39 @@ private slots:
             QVERIFY2(cv::norm(a->alpha, b->alpha, cv::NORM_INF) < 0.08, qPrintable(QString("%1 %2").arg(cv::norm(a->alpha, b->alpha, cv::NORM_INF)).arg(cv::norm(a->alpha, b->alpha, cv::NORM_L1))));
         }
     }
+    void pointFeatherVariesAlongTheEdge() {
+        Spline s = shape::rectangle({60, 60, 80, 80}, 0);
+        const auto hard = MaskRenderer::render({splineLayer(s)}, 0, {200, 200}, 1, {}, false)->alpha.clone();
+        // Soften the left side only (corners 0 and 3).
+        for (int i : {0, 3}) s.points[i].keys[0].feather = 16;
+        const auto a = MaskRenderer::render({splineLayer(s)}, 0, {200, 200}, 1, {}, false)->alpha.clone();
+        auto at = [&](int x, int y) { return double(a.at<float>(y, x)); };
+        QVERIFY(std::abs(at(60, 100) - 0.5) < 0.06);                  // the edge itself stays put
+        QVERIFY(std::abs(at(52, 100) - 0.17) < 0.04);                 // one sigma out, as for the layer's feather
+        QVERIFY(std::abs(at(67, 100) - 0.83) < 0.04);
+        QCOMPARE(at(139, 100), 1.0);                                  // the right side is still hard
+        QCOMPARE(at(140, 100), 0.0);
+        for (int x = 30; x < 90; ++x) QVERIFY(at(x + 1, 100) >= at(x, 100) - 1e-4);
+        // Equal feather all round matches the layer's feather, including at half size.
+        Spline e = shape::ellipse({40, 40, 120, 120}, 0);
+        Layer uniform = splineLayer(e);
+        uniform.feather = 12;
+        for (auto& p : e.points) p.keys[0].feather = 12;
+        for (double k : {1.0, 0.5}) {
+            const QSize z(int(200 * k), int(200 * k));
+            const auto x = MaskRenderer::render({splineLayer(e)}, 0, z, k, {}, false), y = MaskRenderer::render({uniform}, 0, z, k, {}, false);
+            QVERIFY2(cv::norm(x->alpha, y->alpha, cv::NORM_INF) < 0.06, qPrintable(QString::number(cv::norm(x->alpha, y->alpha, cv::NORM_INF))));
+        }
+        // An open stroke softens too, and a shape partly outside the frame does not fail.
+        s.closed = false;
+        QVERIFY(MaskRenderer::render({splineLayer(s)}, 0, {200, 200}, 1, {}, false)->alpha.at<float>(50, 100) > 0);
+        Spline out = shape::rectangle({-500, -40, 620, 300}, 0);
+        for (auto& p : out.points) p.keys[0].feather = 30;
+        const auto o = MaskRenderer::render({splineLayer(out)}, 0, {200, 200}, 1, {}, false)->alpha;
+        QVERIFY(o.at<float>(100, 20) > 0.99f && o.at<float>(100, 190) < 0.01f);
+        QVERIFY(std::abs(o.at<float>(100, 120) - 0.5f) < 0.06f);
+        QVERIFY(cv::norm(hard, a, cv::NORM_INF) > 0.3);
+    }
     void blendOperations() {
         Layer a = splineLayer(shape::rectangle({0, 0, 100, 100}, 0)), b = splineLayer(shape::rectangle({50, 0, 100, 100}, 0));
         auto run = [&](BlendOp op) { b.op = op; return area(MaskRenderer::render({a, b}, 0, {200, 100}, 1, {}, false)->alpha); };
@@ -151,6 +184,7 @@ private slots:
         QTemporaryDir t;
         Clip c = demoClip();
         Layer s = splineLayer(shape::ellipse({10, 10, 50, 50}, 3));
+        s.spline.points[1].keys[3].feather = 7.5;
         s.track[4] = QTransform(1, 0.1, 0.001, 0, 1, 0, 5, 6, 1);
         s.op = BlendOp::Intersect;
         Layer o; o.kind = LayerKind::Object; o.name = "Ünï";

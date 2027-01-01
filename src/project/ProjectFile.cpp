@@ -66,7 +66,7 @@ QJsonObject toJson(const Layer& l, Blobs& b) {
     for (auto& p : l.spline.points) {
         QJsonArray k;
         for (auto it = p.keys.begin(); it != p.keys.end(); ++it)
-            k.append(QJsonArray{it.key(), pt(it->p), pt(it->in), pt(it->out), int(it->interp)});
+            k.append(QJsonArray{it.key(), pt(it->p), pt(it->in), pt(it->out), int(it->interp), it->feather});
         points.append(k);
     }
     o["prompts"] = prompts;
@@ -130,7 +130,7 @@ Layer layerFrom(const QJsonObject& o, const Blobs& b) {
     l.spline.strokeWidth = o["spline"]["width"].toDouble(12);
     for (const QJsonValue v : o["spline"]["points"].toArray()) {
         PointTrack t;
-        for (const QJsonValue k : v.toArray()) t.keys[k[0].toInt()] = BezPoint{pt(k[1]), pt(k[2]), pt(k[3]), en(k[4], Interp::Hold)};
+        for (const QJsonValue k : v.toArray()) t.keys[k[0].toInt()] = BezPoint{pt(k[1]), pt(k[2]), pt(k[3]), en(k[4], Interp::Hold), std::clamp(k[5].toDouble(), 0.0, 1000.0)};
         if (!t.keys.isEmpty()) l.spline.points.push_back(t);
     }
     return l;

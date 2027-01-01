@@ -108,6 +108,7 @@ public:
     void trackMotion(TrackMethod m, PlanarModel model, int endFrame);
     void trackMotionBothWays(TrackMethod m, PlanarModel model);
     void clearTrack();
+    void setPointFeather(double px);  // on the selected points
     void smoothMotion(double sigma);
     void correctTracker(int index, QPointF pos);
     QString exportName() const;

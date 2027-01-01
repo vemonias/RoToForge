@@ -22,13 +22,18 @@ static void blurInto(const M& src, M& dst, double sigma) {
         cv::GaussianBlur(src, dst, {}, sigma, sigma, cv::BORDER_REPLICATE);
         return;
     }
-    const int w = std::max(3, int(std::round(std::sqrt(4 * sigma * sigma + 1))) | 1);
-    cv::boxFilter(src, dst, -1, {w, w}, {-1, -1}, true, cv::BORDER_REPLICATE);
-    for (int i = 0; i < 2; ++i) {
+    // Two neighbouring odd widths, mixed so the three passes add up to the right variance.
+    int lo = int(std::sqrt(4 * sigma * sigma + 1));
+    lo -= lo % 2 == 0;
+    const int narrow = int(std::lround((12 * sigma * sigma - 3 * lo * lo - 12 * lo - 9) / (-4.0 * lo - 4)));
+    M from = src;
+    for (int i = 0; i < 3; ++i) {
+        const int w = i < narrow ? lo : lo + 2;
         M t;
-        cv::boxFilter(dst, t, -1, {w, w}, {-1, -1}, true, cv::BORDER_REPLICATE);
-        dst = t;
+        cv::boxFilter(from, t, -1, {w, w}, {-1, -1}, true, cv::BORDER_REPLICATE);
+        from = t;
     }
+    dst = from;
 }
 cv::Mat MaskRenderer::blur(const cv::Mat& a, double sigma) {
     if (sigma < 0.2) return a;
@@ -201,6 +206,78 @@ static cv::Mat rasterize(const QPainterPath& path, bool closed, double stroke, Q
     return a;
 }
 
+// Softens a spline's edge by an amount that varies along it, blending smoothly from point to point.
+// Same falloff as the layer's own feather, but driven by distance to the nearest part of the edge.
+static void pointFeather(cv::Mat& a, const QPainterPath& path, const QVector<BezPoint>& pts, bool closed, double stroke, double scale) {
+    double widest = 0;
+    for (auto& p : pts) widest = std::max(widest, p.feather * scale);
+    if (widest < 0.2) return;
+    const int pad = int(std::ceil(widest * 2)) + 2;
+    const double half = closed ? 0 : stroke * scale / 2;
+    const QRectF b = path.boundingRect();
+    const cv::Rect around(cv::Point(int(std::floor(std::clamp(b.left() * scale - half, -1e6, 1e6))) - pad, int(std::floor(std::clamp(b.top() * scale - half, -1e6, 1e6))) - pad),
+                          cv::Point(int(std::ceil(std::clamp(b.right() * scale + half, -1e6, 1e6))) + pad, int(std::ceil(std::clamp(b.bottom() * scale + half, -1e6, 1e6))) + pad));
+    const cv::Rect roi = around & cv::Rect(-pad, -pad, a.cols + 2 * pad, a.rows + 2 * pad);
+    const cv::Rect inside = roi & cv::Rect(0, 0, a.cols, a.rows);
+    if (inside.empty()) return;
+    const cv::Mat cover = rasterize(path.translated(-roi.x / scale, -roi.y / scale), closed, stroke, {roi.width, roi.height}, scale);
+
+    // Mark the pixels the edge runs through, with the exact position, feather and direction there.
+    cv::Mat edge(roi.size(), CV_8U, cv::Scalar(255)), at(roi.size(), CV_32FC4, cv::Scalar::all(0));
+    auto buried = [&](int x, int y) {  // where a shape overlaps itself, the line inside is not an edge
+        for (int j = std::max(0, y - 1); j <= std::min(roi.height - 1, y + 1); ++j)
+            for (int i = std::max(0, x - 1); i <= std::min(roi.width - 1, x + 1); ++i)
+                if (cover.at<float>(j, i) < 0.5f) return false;
+        return true;
+    };
+    const int n = int(pts.size()), segs = closed ? n : n - 1;
+    for (int s = 0; s < segs; ++s) {  // element 0 is the move, then three per curve
+        const int e = 1 + 3 * s;
+        if (e + 2 >= path.elementCount()) break;
+        const QPointF p0 = path.elementAt(e - 1), p1 = path.elementAt(e), p2 = path.elementAt(e + 1), p3 = path.elementAt(e + 2);
+        const double f0 = pts[s].feather * scale, f1 = pts[(s + 1) % n].feather * scale;
+        const double len = (QLineF(p0, p1).length() + QLineF(p1, p2).length() + QLineF(p2, p3).length()) * scale;
+        const int steps = int(std::clamp(len * 2, 2.0, 200000.0));
+        for (int i = 0; i <= steps; ++i) {
+            const double t = double(i) / steps, u = 1 - t;
+            const QPointF q = (p0 * (u * u * u) + p1 * (3 * u * u * t) + p2 * (3 * u * t * t) + p3 * (t * t * t)) * scale;
+            const int x = int(std::floor(q.x())) - roi.x, y = int(std::floor(q.y())) - roi.y;
+            if (x < 0 || y < 0 || x >= roi.width || y >= roi.height || (closed && buried(x, y))) continue;
+            edge.at<uchar>(y, x) = 0;
+            const QPointF g = (p1 - p0) * (u * u) + (p2 - p1) * (2 * u * t) + (p3 - p2) * (t * t);
+            at.at<cv::Vec4f>(y, x) = {float(q.x()), float(q.y()), float(f0 + (f1 - f0) * t * t * (3 - 2 * t)), float(std::atan2(g.y(), g.x()))};
+        }
+    }
+    if (cv::countNonZero(edge) == int(edge.total())) return;
+    cv::Mat dist, label;
+    cv::distanceTransform(edge, dist, label, cv::DIST_L2, cv::DIST_MASK_5, cv::DIST_LABEL_PIXEL);
+    std::vector<cv::Vec4f> nearest(edge.total() + 1, cv::Vec4f::all(0));
+    for (int y = 0; y < edge.rows; ++y)
+        for (int x = 0; x < edge.cols; ++x)
+            if (!edge.at<uchar>(y, x)) nearest[size_t(label.at<int>(y, x))] = at.at<cv::Vec4f>(y, x);
+    cv::parallel_for_({inside.y, inside.y + inside.height}, [&](const cv::Range& rg) {
+        for (int y = rg.start; y < rg.end; ++y) {
+            auto* o = a.ptr<float>(y);
+            const auto* c = cover.ptr<float>(y - roi.y);
+            const auto* l = label.ptr<int>(y - roi.y);
+            for (int x = inside.x; x < inside.x + inside.width; ++x) {
+                const int i = x - roi.x;
+                const cv::Vec4f& e = nearest[size_t(l[i])];
+                const float w = e[2];
+                if (w < 0.2f) continue;
+                // Each pixel keeps one point of the edge, up to a pixel or so along it from the nearest: ignore that much.
+                const float dx = x + 0.5f - e[0], dy = y + 0.5f - e[1], cs = std::cos(e[3]), sn = std::sin(e[3]);
+                const float d = std::hypot(dx * sn - dy * cs, std::max(0.f, std::abs(dx * cs + dy * sn) - 1.5f));
+                float sd = closed ? (c[i] >= 0.5f ? d : -d) : float(half) - d;
+                if (closed && d < 1 && c[i] > 0.02f && c[i] < 0.98f) sd = c[i] - 0.5f;  // coverage is exact here
+                // sigma is half the width, as for the layer's feather; the edge's own one-pixel ramp adds to it
+                const float sigma = std::sqrt(w * w / 4 + 0.08f);
+                o[x] = 0.5f * (1 + std::erf(sd / (sigma * 1.41421356f)));
+            }
+        }
+    });
+}
+
 // Fades one-frame flicker by moving towards the median of three frames; unlike averaging,
 // this leaves no ghost behind a moving edge.
 static cv::Mat temporalField(const Layer& l, int frame, const cv::Mat& cur) {
@@ -225,9 +302,12 @@ static cv::Mat renderOne(const QVector<Layer>& ls, const Layer& l, int frame, QS
     if (l.kind == LayerKind::Group) {
         a = renderChildren(ls, l.id, frame, size, scale, guide, tint, depth + 1);
     } else if (l.kind == LayerKind::Spline) {
-        if (l.spline.points.size() >= 2)
-            a = rasterize(shape::path(l.spline.at(frame), l.spline.closed, effectiveTrack(ls, l, frame)),
-                          l.spline.closed, l.spline.strokeWidth, size, scale);
+        if (l.spline.points.size() >= 2) {
+            const auto pts = l.spline.at(frame);
+            const QPainterPath path = shape::path(pts, l.spline.closed, effectiveTrack(ls, l, frame));
+            a = rasterize(path, l.spline.closed, l.spline.strokeWidth, size, scale);
+            pointFeather(a, path, pts, l.spline.closed, l.spline.strokeWidth, scale);
+        }
     } else if (const MaskPtr m = l.masks.value(frame)) {
         a = MaskRenderer::fieldToAlpha(temporalField(l, frame, m->field), size);
         if (l.refineRadius * scale >= 0.5 && guide)
@@ -322,7 +402,7 @@ size_t MaskRenderer::key(const QVector<Layer>& ls, int frame, QSize size) {
             h = qHashMulti(h, l.spline.closed, l.spline.strokeWidth, t.m11(), t.m12(), t.m13(), t.m21(), t.m22(),
                            t.m23(), t.m31(), t.m32(), t.m33());
             for (auto& p : l.spline.at(frame))
-                h = qHashMulti(h, p.p.x(), p.p.y(), p.in.x(), p.in.y(), p.out.x(), p.out.y());
+                h = qHashMulti(h, p.p.x(), p.p.y(), p.in.x(), p.in.y(), p.out.x(), p.out.y(), p.feather);
         } else if (l.kind == LayerKind::Object) {
             const bool guided = l.refineRadius > 0;
             h = qHashMulti(h, guided ? frame : 0, l.refineRadius, l.refineDetail, l.temporalSmooth);

@@ -43,7 +43,7 @@ private:
     LayersPanel* m_layers;
     PerformancePanel* m_perf;
     QToolBar* m_tools;
-    QActionGroup* m_toolGroup;
+    QList<QAction*> m_simpleTools, m_advancedTools;
     QPushButton *m_simple, *m_advanced, *m_cancel;
     QComboBox *m_view, *m_proxy;
     QToolButton *m_zoom, *m_sign, *m_play;

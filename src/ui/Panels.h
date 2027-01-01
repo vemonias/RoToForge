@@ -76,7 +76,7 @@ private:
     QLabel *m_title, *m_objectInfo, *m_aiInfo, *m_trackInfo;
     Section *m_objectSection, *m_maskSection, *m_edgeSection, *m_splineSection, *m_trackSection, *m_displaySection;
     QWidget* m_advancedMask;
-    ValueRow *m_opacity, *m_feather, *m_soft, *m_expand, *m_smooth, *m_refine, *m_detail, *m_temporal, *m_brush, *m_width;
+    ValueRow *m_opacity, *m_feather, *m_soft, *m_expand, *m_smooth, *m_refine, *m_detail, *m_temporal, *m_brush, *m_width, *m_pointFeather;
     QComboBox *m_op, *m_parent, *m_link, *m_method, *m_model;
     QCheckBox *m_invert, *m_closed, *m_auto;
     QPushButton* m_color;

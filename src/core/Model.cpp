@@ -50,6 +50,7 @@ BezPoint PointTrack::at(double frame) const {
         r.p = a.p + (b.p - a.p) * t;
         r.in = a.in + (b.in - a.in) * t;
         r.out = a.out + (b.out - a.out) * t;
+        r.feather = a.feather + (b.feather - a.feather) * t;
         return r;
     }
     const bool hasPrev = lo != keys.begin(), hasNext = std::next(hi) != keys.end();
@@ -65,6 +66,7 @@ BezPoint PointTrack::at(double frame) const {
     r.p = curve(&BezPoint::p);
     r.in = curve(&BezPoint::in);
     r.out = curve(&BezPoint::out);
+    r.feather = a.feather + (b.feather - a.feather) * t * t * (3 - 2 * t);  // never overshoots below zero
     return r;
 }
 

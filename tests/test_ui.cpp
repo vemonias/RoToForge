@@ -150,6 +150,16 @@ private slots:
         act("delete")->trigger();
         QCOMPARE(layer()->spline.points.size(), 4);
 
+        // Feather on one point leaves the others alone.
+        click({200, 50});
+        QCOMPARE(app->selectedPoints.size(), 1);
+        app->setPointFeather(20);
+        int soft = 0;
+        for (auto& p : layer()->spline.at(app->frame())) soft += p.feather == 20;
+        QCOMPARE(soft, 1);
+        act("undo")->trigger();
+        for (auto& p : layer()->spline.at(app->frame())) QCOMPARE(p.feather, 0.0);
+
         // Switching modes keeps everything.
         act("mode")->trigger();
         QCOMPARE(app->mode(), Mode::Simple);
@@ -244,6 +254,17 @@ private slots:
         QTest::keyClick(win.get(), Qt::Key_X);
         QVERIFY(app->negative);
         QTest::keyClick(win.get(), Qt::Key_X);
+        // The same key means another tool in the other mode, and keys can be changed.
+        QTest::keyClick(win.get(), Qt::Key_R);
+        QCOMPARE(app->tool(), Tool::Box);
+        app->setMode(Mode::Advanced);
+        QTest::keyClick(win.get(), Qt::Key_R);
+        QCOMPARE(app->tool(), Tool::Rect);
+        act("toolAdvanced_ellipse")->setShortcut(QKeySequence("J"));
+        QTest::keyClick(win.get(), Qt::Key_J);
+        QCOMPARE(app->tool(), Tool::Ellipse);
+        QVERIFY(act("toolAdvanced_ellipse")->toolTip().contains("(J)"));
+        app->setMode(Mode::Simple);
         auto* d = win->findChild<QDockWidget*>("Timeline");
         d->hide();
         act("reset")->trigger();
@@ -254,7 +275,7 @@ private slots:
             QHash<QString, QString> used;
             for (auto* a : win->findChildren<QAction*>()) {
                 const QString k = a->shortcut().toString();
-                if (k.isEmpty()) continue;
+                if (k.isEmpty() || (a->property("mode").isValid() && !a->isEnabled())) continue;
                 QVERIFY2(!used.contains(k), qPrintable(k + ": " + used.value(k) + " / " + a->text()));
                 used[k] = a->text();
             }

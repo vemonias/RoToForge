@@ -411,6 +411,8 @@ Inspector::Inspector(App& a, QWidget* p) : QScrollArea(p), m_app(a) {
     connect(m_closed, &QCheckBox::clicked, this, [this](bool on) { m_app.editLayer("Close shape", [on](Layer& l) { l.spline.closed = on; }); });
     m_width = new ValueRow("Stroke width", 1, 200, 1, 12, " px");
     connect(m_width, &ValueRow::valueEdited, this, [this](double x) { m_app.editLayer("Stroke width", [x](Layer& l) { l.spline.strokeWidth = x; }, "width"); });
+    m_pointFeather = new ValueRow("Point feather", 0, 200, 1, 0, " px");
+    connect(m_pointFeather, &ValueRow::valueEdited, this, [this](double x) { m_app.setPointFeather(x); });
     auto* autokey = new QCheckBox("Auto-key: edits set a keyframe");
     autokey->setChecked(a.autoKey);
     autokey->setToolTip("When off, editing a frame without a keyframe moves the whole animation");
@@ -418,7 +420,7 @@ Inspector::Inspector(App& a, QWidget* p) : QScrollArea(p), m_app(a) {
     auto* kr = new QHBoxLayout;
     kr->addWidget(button("key", "Set key", "Key every point on this frame (K)", [this] { m_app.setKey(); }));
     kr->addWidget(button("minus", "Remove key", "Remove this frame's keyframe", [this] { m_app.removeKey(); }));
-    for (QWidget* x : {static_cast<QWidget*>(m_closed), static_cast<QWidget*>(m_width), static_cast<QWidget*>(autokey)}) m_splineSection->body->addWidget(x);
+    for (QWidget* x : {static_cast<QWidget*>(m_closed), static_cast<QWidget*>(m_width), static_cast<QWidget*>(m_pointFeather), static_cast<QWidget*>(autokey)}) m_splineSection->body->addWidget(x);
     m_splineSection->body->addLayout(kr);
 
     m_displaySection = section("Display");
@@ -509,6 +511,14 @@ void Inspector::sync() {
     m_temporal->setValue(l->temporalSmooth * 100);
     m_width->setValue(l->spline.strokeWidth);
     m_width->setVisible(spl && !l->spline.closed);
+    const auto& sel = m_app.selectedPoints;
+    m_pointFeather->setEnabled(spl && !sel.isEmpty());
+    m_pointFeather->setToolTip(sel.isEmpty() ? "Select one or more points to soften the edge near them" : "Softens the edge near the selected points, blending to the next ones");
+    double pf = 0;
+    if (spl)
+        for (int i : sel)
+            if (i < l->spline.points.size()) pf = std::max(pf, l->spline.points[i].at(m_app.frame()).feather);
+    m_pointFeather->setValue(pf);
     m_closed->setChecked(l->spline.closed);
     m_invert->setChecked(l->invert);
     m_op->setCurrentIndex(int(l->op));

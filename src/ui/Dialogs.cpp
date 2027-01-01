@@ -253,7 +253,8 @@ PreferencesDialog::PreferencesDialog(App& a, const QList<QAction*>& actions, QWi
     keys->setColumnWidth(1, 200);
     keys->setSelectionMode(QAbstractItemView::NoSelection);
     for (int i = 0; i < actions.size(); ++i) {
-        auto* t = new QTableWidgetItem(actions[i]->text().remove('&'));
+        const QString mode = actions[i]->property("mode").toString();
+        auto* t = new QTableWidgetItem(mode.isEmpty() ? actions[i]->text().remove('&') : mode + " tool: " + actions[i]->text());
         t->setFlags(Qt::ItemIsEnabled);
         keys->setItem(i, 0, t);
         keys->setCellWidget(i, 1, new QKeySequenceEdit(actions[i]->shortcut()));
@@ -264,17 +265,17 @@ PreferencesDialog::PreferencesDialog(App& a, const QList<QAction*>& actions, QWi
     v->addWidget(bb);
     connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(bb, &QDialogButtonBox::accepted, this, [=, this, &a] {
-        QHash<QString, QString> used;
-        for (int i = 0; i < actions.size(); ++i) {
-            const QString k = static_cast<QKeySequenceEdit*>(keys->cellWidget(i, 1))->keySequence().toString();
-            if (k.isEmpty()) continue;
-            if (used.contains(k)) {
+        auto keyOf = [&](int i) { return static_cast<QKeySequenceEdit*>(keys->cellWidget(i, 1))->keySequence(); };
+        for (int i = 0; i < actions.size(); ++i)
+            for (int j = 0; j < i; ++j) {
+                if (keyOf(i).isEmpty() || keyOf(i) != keyOf(j)) continue;
+                // Tools of different modes are never active together, so they may share a key.
+                const QString mi = actions[i]->property("mode").toString(), mj = actions[j]->property("mode").toString();
+                if (!mi.isEmpty() && !mj.isEmpty() && mi != mj) continue;
                 tabs->setCurrentWidget(keys);
-                QMessageBox::warning(this, "Shortcuts", QString("%1 is assigned to both \"%2\" and \"%3\".").arg(k, used[k], keys->item(i, 0)->text()));
+                QMessageBox::warning(this, "Shortcuts", QString("%1 is assigned to both \"%2\" and \"%3\".").arg(keyOf(i).toString(), keys->item(j, 0)->text(), keys->item(i, 0)->text()));
                 return;
             }
-            used[k] = keys->item(i, 0)->text();
-        }
         for (int i = 0; i < actions.size(); ++i) {
             const auto k = static_cast<QKeySequenceEdit*>(keys->cellWidget(i, 1))->keySequence();
             if (k != actions[i]->shortcut()) a.settings.setValue("shortcuts/" + actions[i]->objectName(), k.toString());

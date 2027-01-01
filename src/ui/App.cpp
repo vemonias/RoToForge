@@ -137,7 +137,7 @@ App::App(const QString& dataDir, QObject* parent)
                 const double d = std::max(1e-6, QPointF::dotProduct(a, a));
                 const double re = QPointF::dotProduct(a, b) / d, im = (a.x() * b.y() - a.y() * b.x()) / d;
                 auto turn = [&](QPointF v) { return QPointF(v.x() * re - v.y() * im, v.x() * im + v.y() * re); };
-                l.spline.points[i].keys[f] = BezPoint{q[i], turn(before[i].in), turn(before[i].out), Interp::Linear};
+                l.spline.points[i].keys[f] = BezPoint{q[i], turn(before[i].in), turn(before[i].out), Interp::Linear, before[i].feather};
             }
         });
         follow(f);
@@ -726,6 +726,16 @@ void App::trackMotion(TrackMethod m, PlanarModel model, int end) {
     m_motionRequest = r;
     tracker.start(r);
     emit progress("Tracking motion", 0, std::abs(end - f), "Preparing");
+}
+void App::setPointFeather(double px) {
+    if (selectedPoints.isEmpty()) return;
+    editLayer("Point feather", [this, px](Layer& l) {
+        for (int i : selectedPoints) {
+            BezPoint p = l.spline.points[i].at(m_frame);
+            p.feather = px;
+            shape::setPoint(l.spline, i, m_frame, p, autoKey);
+        }
+    }, QString("pointFeather%1/%2/").arg(m_frame).arg(qHash(selectedPoints)));
 }
 void App::clearTrack() {
     tracker.stop();

@@ -64,7 +64,7 @@ int insertPoint(Spline& s, int seg, double t, int frame) {
         b.in = q2 - p3;
         a2.keys[f] = a;
         b2.keys[f] = b;
-        mid.keys[f] = BezPoint{m, r0 - m, r1 - m, a.interp};
+        mid.keys[f] = BezPoint{m, r0 - m, r1 - m, a.interp, a.feather + (b.feather - a.feather) * t * t * (3 - 2 * t)};
     }
     A = a2;
     B = b2;
@@ -85,6 +85,7 @@ void setPoint(Spline& s, int idx, int frame, const BezPoint& v, bool autoKey) {
         k.p += v.p - cur.p;
         k.in += v.in - cur.in;
         k.out += v.out - cur.out;
+        k.feather = std::max(0.0, k.feather + v.feather - cur.feather);
     }
 }
 

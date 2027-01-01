@@ -61,6 +61,7 @@ struct FramePrompts {
 struct BezPoint {
     QPointF p, in, out;  // tangent handles are offsets from p
     Interp interp = Interp::Smooth;
+    double feather = 0;  // px, softens the edge near this point
     bool operator==(const BezPoint&) const = default;
 };
 struct PointTrack {

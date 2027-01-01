@@ -245,6 +245,11 @@ void Viewer::paintSpline(QPainter& p, const Layer& l, bool active) {
                 p.setBrush(theme::bg0);
                 p.drawEllipse(e, 3.5, 3.5);
             }
+        if (pts[i].feather > 0) {  // a dotted ring shows how far the soft edge reaches
+            p.setPen(QPen(QColor(l.color.red(), l.color.green(), l.color.blue(), 170), 1, Qt::DotLine));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(q, pts[i].feather * m_zoom, pts[i].feather * m_zoom);
+        }
         p.setPen(QPen(QColor(0, 0, 0, 180), 1));
         p.setBrush(sel ? QColor(Qt::white) : l.color);
         const double r = sel ? 4.5 : 3.5;

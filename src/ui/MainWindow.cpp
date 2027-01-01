@@ -243,6 +243,32 @@ void MainWindow::buildActions() {
     action("closePen", "Finish open spline", "", QKeySequence("Return"), [this] { m_viewer->finishPen(false); });
     action("sign", "Switch between keep and remove", "", QKeySequence("X"), [&a] { a.negative ^= true; emit a.toolChanged(); });
 
+    struct T { Tool t; const char *id, *icon, *name, *key; };
+    const QVector<T> simple = {{Tool::Click, "click", "click", "Click to select an object", "Q"}, {Tool::Brush, "brush", "brush", "Brush over an object as a hint", "B"},
+                               {Tool::Box, "box", "box", "Draw a box around an object", "R"}, {Tool::Paint, "paint", "paint", "Paint or erase the mask directly", "P"},
+                               {Tool::Pan, "pan", "hand", "Pan (or middle mouse button)", "G"}};
+    const QVector<T> advanced = {{Tool::Select, "select", "select", "Select and edit points", "V"}, {Tool::Pen, "pen", "pen", "Draw a Bezier spline", "P"},
+                                 {Tool::Rect, "rect", "rect", "Rectangle", "R"}, {Tool::Ellipse, "ellipse", "ellipse", "Ellipse", "E"},
+                                 {Tool::Transform, "transform", "transform", "Move, scale and rotate", "W"}, {Tool::Tracker, "tracker", "tracker", "Place tracker points", "U"},
+                                 {Tool::Pan, "pan", "hand", "Pan (or middle mouse button)", "G"}};
+    auto tools = [&](const QVector<T>& list, const QString& mode, QList<QAction*>& out) {
+        auto* group = new QActionGroup(this);
+        for (auto& x : list) {
+            auto* t = action("tool" + mode + "_" + x.id, x.name, x.icon, QKeySequence(x.key), [&a, k = x.t] { a.setTool(k); });
+            t->setProperty("mode", mode);
+            t->setCheckable(true);
+            t->setChecked(a.tool() == x.t);
+            group->addAction(t);
+            auto tip = [t] { const QString k = t->shortcut().toString(QKeySequence::NativeText); t->setToolTip(k.isEmpty() ? t->text() : QString("%1 (%2)").arg(t->text(), k)); };
+            tip();
+            connect(t, &QAction::changed, t, [t, tip] { QSignalBlocker b(t); tip(); });
+            connect(&a, &App::toolChanged, t, [&a, t, k = x.t] { t->setChecked(a.tool() == k); });
+            out << t;
+        }
+    };
+    tools(simple, "Simple", m_simpleTools);
+    tools(advanced, "Advanced", m_advancedTools);
+
     auto* help = menuBar()->addMenu("&Help");
     help->addAction("About RotoForge", this, [this] {
         QMessageBox::about(this, "RotoForge", QString("<b>RotoForge %1</b><p>AI engine: %2 on %3<br>Display: %4</p>").arg(QCoreApplication::applicationVersion(), m_app.ai.backendName(), m_app.ai.device(), m_viewer->glRenderer()));
@@ -294,24 +320,10 @@ void MainWindow::rebuildTools() {
     const bool simple = m_app.mode() == Mode::Simple;
     (simple ? m_simple : m_advanced)->setChecked(true);
     m_tools->clear();
-    delete findChild<QActionGroup*>("tools");
-    m_toolGroup = new QActionGroup(this);
-    m_toolGroup->setObjectName("tools");
-    struct T { Tool t; const char *icon, *name, *key; };
-    const QVector<T> s = {{Tool::Click, "click", "Click to select an object", "Q"}, {Tool::Brush, "brush", "Brush over an object as a hint", "B"}, {Tool::Box, "box", "Draw a box around an object", "R"},
-                          {Tool::Paint, "paint", "Paint or erase the mask directly", "P"}, {Tool::Pan, "hand", "Pan (or middle mouse button)", "G"}};
-    const QVector<T> v = {{Tool::Select, "select", "Select and edit points", "V"}, {Tool::Pen, "pen", "Draw a Bezier spline", "P"}, {Tool::Rect, "rect", "Rectangle", "R"}, {Tool::Ellipse, "ellipse", "Ellipse", "E"},
-                          {Tool::Transform, "transform", "Move, scale and rotate", "W"}, {Tool::Tracker, "tracker", "Place tracker points", "U"}, {Tool::Pan, "hand", "Pan (or middle mouse button)", "G"}};
-    for (auto& x : simple ? s : v) {
-        auto* a = new QAction(theme::icon(x.icon), x.name, m_toolGroup);
-        a->setToolTip(QString("%1 (%2)").arg(x.name, x.key));
-        a->setShortcut(QKeySequence(x.key));
-        a->setCheckable(true);
-        a->setChecked(m_app.tool() == x.t);
-        connect(a, &QAction::triggered, this, [this, t = x.t] { m_app.setTool(t); });
-        connect(&m_app, &App::toolChanged, a, [this, a, t = x.t] { a->setChecked(m_app.tool() == t); });
-        m_tools->addAction(a);
-    }
+    // Both modes reuse some keys. Disabled actions give theirs up.
+    for (auto* x : m_simpleTools) x->setEnabled(simple);
+    for (auto* x : m_advancedTools) x->setEnabled(!simple);
+    m_tools->addActions(simple ? m_simpleTools : m_advancedTools);
     if (simple) {
         m_tools->addSeparator();
         m_sign = new QToolButton;
