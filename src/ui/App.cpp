@@ -270,7 +270,8 @@ bool App::ready(int f, cv::Mat* img, MattePtr* matte, bool schedule) {
                 m_mattes.put(k, r, r->alpha.total() * 4 + r->tint.total() * 3);
                 QMetaObject::invokeMethod(this, [this, k, f] {
                     m_rendering.remove(k);
-                    if (f == m_frame && !m_playing) refresh();
+                    // Not only for frame f: a still shape has one matte for every frame, and the playhead may have moved.
+                    show();
                 }, Qt::QueuedConnection);
             });
         }

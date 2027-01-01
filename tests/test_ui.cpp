@@ -3,6 +3,7 @@
 #include <QPushButton>
 #include <QSignalSpy>
 #include "TestClip.h"
+#include "mask/Shape.h"
 #include "project/ProjectFile.h"
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
@@ -220,6 +221,16 @@ private slots:
         QCOMPARE(app->frame(), N - 1);
         act("first")->trigger();
         QCOMPARE(app->frame(), 0);
+    }
+    void frameChangeWhileMatteRenders() {  // a still shape shares one matte between frames
+        app->setMode(Mode::Advanced);
+        for (int i = 0; i < 20; ++i) {
+            QTRY_VERIFY(app->frames.has(i, app->effectiveDiv()) && app->frames.has((i + 7) % N, app->effectiveDiv()));
+            app->setFrame(i);
+            app->addSpline(shape::rectangle({10.0 + i, 10, 200, 150}, i), "Shape");
+            app->setFrame((i + 7) % N);
+            QTRY_COMPARE_WITH_TIMEOUT(app->shownFrame(), (i + 7) % N, 2000);
+        }
     }
     void soundSettingIsKept() {
         QVERIFY(app->sound());
