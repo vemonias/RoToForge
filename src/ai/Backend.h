@@ -50,6 +50,12 @@ public:
     // Starts a pass from a frame whose mask is known, then track() is called for each next frame.
     virtual void begin(const AiFrame& f, ObjectState& s, const cv::Mat& field, bool prompted) = 0;
     virtual cv::Mat track(const AiFrame& f, ObjectState& s, int direction) = 0;
+    // The same for several objects on one frame. Backends that can, process them together.
+    virtual std::vector<cv::Mat> trackMany(const AiFrame& f, const std::vector<ObjectState*>& s, int direction) {
+        std::vector<cv::Mat> r;
+        for (auto* o : s) r.push_back(track(f, *o, direction));
+        return r;
+    }
     virtual size_t cacheBytes() const { return 0; }
 };
 

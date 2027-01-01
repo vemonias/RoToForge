@@ -177,6 +177,7 @@ public:
         S = j["input_size"].toInt(1024);
         M = j["mask_size"].toInt(256);
         G = S / 16;
+        m_batch = j["batch"].toBool();  // older exports take one object at a time
         m_maxMem = std::clamp(o.memoryFrames, 1, j["num_maskmem"].toInt(7));
         m_maxPtr = j["max_object_pointers"].toInt(16);
         for (int i = 0; i < 3; ++i) mean[i] = float(j["mean"][i].toDouble()), sd[i] = float(j["std"][i].toDouble());
@@ -280,11 +281,33 @@ public:
         st.recent[f.index] = std::move(mem);
     }
 
-    cv::Mat track(const AiFrame& f, ObjectState& os, int dir) override {
-        auto& st = static_cast<State&>(os);
+    cv::Mat track(const AiFrame& f, ObjectState& os, int dir) override { return trackMany(f, {&os}, dir)[0]; }
+
+    std::vector<cv::Mat> trackMany(const AiFrame& f, const std::vector<ObjectState*>& objs, int dir) override {
         const auto feat = features(f);
+        std::vector<References> refs;
+        for (auto* o : objs) refs.push_back(references(static_cast<State&>(*o), f, dir));
+        // Objects whose memories lie at the same distances can share one network run.
+        std::vector<cv::Mat> out(objs.size());
+        std::vector<bool> done(objs.size());
+        const size_t most = m_batch ? 8 : 1;
+        for (size_t i = 0; i < objs.size(); ++i) {
+            if (done[i]) continue;
+            std::vector<size_t> group;
+            for (size_t k = i; k < objs.size() && group.size() < most; ++k)
+                if (!done[k] && refs[k].off == refs[i].off && refs[k].ptrOff == refs[i].ptrOff) group.push_back(k), done[k] = true;
+            trackGroup(f, *feat, objs, refs, group, out);
+        }
+        return out;
+    }
+
+private:
+    struct References {  // what one object is compared with on a frame
         std::vector<float> spatial, ptrs, ptrOff;
         std::vector<int64_t> off;
+    };
+    References references(const State& st, const AiFrame& f, int dir) const {
+        References r;
         const float norm = float(std::max(1, std::min(f.frameCount, m_maxPtr) - 1));
         // Nearest prompted frames first; four keep the cost bounded however many corrections exist.
         std::vector<std::pair<int, const Memory*>> cond;
@@ -292,46 +315,78 @@ public:
         std::sort(cond.begin(), cond.end(), [&](auto& a, auto& b) { return std::abs(a.first - f.index) < std::abs(b.first - f.index); });
         if (cond.size() > 4) cond.resize(4);
         auto addPtr = [&](const Memory& m, int d) {
-            ptrs.insert(ptrs.end(), m.pointer.begin(), m.pointer.end());
-            ptrOff.push_back(d / norm);
+            r.ptrs.insert(r.ptrs.end(), m.pointer.begin(), m.pointer.end());
+            r.ptrOff.push_back(d / norm);
         };
         for (auto& [i, m] : cond) {
-            spatial.insert(spatial.end(), m->spatial.begin(), m->spatial.end());
-            off.push_back(0);
+            r.spatial.insert(r.spatial.end(), m->spatial.begin(), m->spatial.end());
+            r.off.push_back(0);
             if ((f.index - i) * dir >= 0) addPtr(*m, (f.index - i) * dir);
         }
         for (int k = m_maxMem - 1; k >= 1; --k)
             if (auto it = st.recent.find(f.index - dir * k); it != st.recent.end()) {
-                spatial.insert(spatial.end(), it->second.spatial.begin(), it->second.spatial.end());
-                off.push_back(k);
+                r.spatial.insert(r.spatial.end(), it->second.spatial.begin(), it->second.spatial.end());
+                r.off.push_back(k);
             }
         for (int k = 1; k < m_maxPtr; ++k)
             if (auto it = st.recent.find(f.index - dir * k); it != st.recent.end()) addPtr(it->second, k);
-        if (off.empty()) throw std::runtime_error("There is no reference mask to track from");
-        if (ptrOff.empty()) addPtr(*cond.front().second, 0);
-
-        const int64_t m = int64_t(off.size()), n = int64_t(ptrOff.size());
+        if (r.off.empty()) throw std::runtime_error("There is no reference mask to track from");
+        if (r.ptrOff.empty()) addPtr(*cond.front().second, 0);
+        return r;
+    }
+    void trackGroup(const AiFrame& f, const Features& feat, const std::vector<ObjectState*>& objs, const std::vector<References>& refs,
+                    const std::vector<size_t>& group, std::vector<cv::Mat>& result) {
+        const int64_t b = int64_t(group.size());
+        const References& first = refs[group[0]];
+        const int64_t m = int64_t(first.off.size()), n = int64_t(first.ptrOff.size());
+        std::vector<float> spatial, ptrs;
+        for (size_t g : group) {
+            spatial.insert(spatial.end(), refs[g].spatial.begin(), refs[g].spatial.end());
+            ptrs.insert(ptrs.end(), refs[g].ptrs.begin(), refs[g].ptrs.end());
+        }
         std::vector<Ort::Value> in;
-        in.push_back(tensor(feat->vision.data(), feat->vision.size(), {1, 256, G, G}));
-        in.push_back(tensor(spatial.data(), spatial.size(), {m, 64, G, G}));
-        in.push_back(tensor(off.data(), off.size(), {m}));
-        in.push_back(tensor(ptrs.data(), ptrs.size(), {n, 256}));
-        in.push_back(tensor(ptrOff.data(), ptrOff.size(), {n}));
-        const auto out = nAtt.run(in);
-        const float* c = out[0].GetTensorData<float>();
-        const std::vector<float> vision(c, c + feat->vision.size());
+        in.push_back(tensor(feat.vision.data(), feat.vision.size(), {1, 256, G, G}));
+        in.push_back(m_batch ? tensor(spatial.data(), spatial.size(), {b, m, 64, G, G}) : tensor(spatial.data(), spatial.size(), {m, 64, G, G}));
+        in.push_back(tensor(first.off.data(), first.off.size(), {m}));
+        in.push_back(m_batch ? tensor(ptrs.data(), ptrs.size(), {b, n, 256}) : tensor(ptrs.data(), ptrs.size(), {n, 256}));
+        in.push_back(tensor(first.ptrOff.data(), first.ptrOff.size(), {n}));
+        const auto vision = nAtt.run(in);
 
-        Memory mem;
-        float score;
-        const cv::Mat logits = decode(*feat, vision, {0, 0}, {-1}, {}, true, mem.pointer, score);
-        mem.spatial = encodeMemory(*feat, logits, score, false);
-        st.recent[f.index] = std::move(mem);
-        // Only pointers are needed beyond the spatial window, and nothing beyond the pointer window.
-        std::erase_if(st.recent, [&](auto& e) { return std::abs(e.first - f.index) >= m_maxPtr; });
-        return logitsToField(logits);
+        const size_t B = size_t(b);
+        const std::vector<float> noPoint(B * 2, 0.f), noMask(B * size_t(M) * size_t(M), 0.f), no(B, 0.f), yes(B, 1.f);
+        const std::vector<int64_t> noLabel(B, -1);
+        in.clear();
+        in.push_back(tensor(feat.s0.data(), feat.s0.size(), {1, 32, M, M}));
+        in.push_back(tensor(feat.s1.data(), feat.s1.size(), {1, 64, S / 8, S / 8}));
+        in.push_back(tensor(vision[0].GetTensorData<float>(), feat.vision.size() * B, {b, 256, G, G}));
+        in.push_back(tensor(noPoint.data(), noPoint.size(), {b, 1, 2}));
+        in.push_back(tensor(noLabel.data(), noLabel.size(), {b, 1}));
+        in.push_back(tensor(noMask.data(), noMask.size(), {b, 1, M, M}));
+        in.push_back(tensor(no.data(), B, {b}));
+        in.push_back(tensor(yes.data(), B, {b}));
+        const auto dec = nDec.run(in);
+
+        in.clear();
+        in.push_back(tensor(feat.vision.data(), feat.vision.size(), {1, 256, G, G}));
+        in.push_back(tensor(dec[0].GetTensorData<float>(), noMask.size(), {b, 1, M, M}));
+        in.push_back(tensor(dec[3].GetTensorData<float>(), B, {b, 1}));
+        in.push_back(tensor(no.data(), B, {b}));
+        const auto mem = nMem.run(in);
+
+        const size_t spatialSize = size_t(64) * size_t(G) * size_t(G), maskSize = size_t(M) * size_t(M);
+        for (size_t k = 0; k < B; ++k) {
+            auto& st = static_cast<State&>(*objs[group[k]]);
+            Memory r;
+            std::copy_n(dec[2].GetTensorData<float>() + k * 256, 256, r.pointer.begin());
+            const float* d = mem[0].GetTensorData<float>() + k * spatialSize;
+            r.spatial.assign(d, d + spatialSize);
+            st.recent[f.index] = std::move(r);
+            // Only pointers are needed beyond the spatial window, and nothing beyond the pointer window.
+            std::erase_if(st.recent, [&](auto& e) { return std::abs(e.first - f.index) >= m_maxPtr; });
+            result[group[k]] = logitsToField(cv::Mat(M, M, CV_32F, const_cast<float*>(dec[0].GetTensorData<float>()) + k * maskSize));
+        }
     }
 
-private:
     void load(const Ort::SessionOptions& o) {
         nEnc.load(m_dir + "/encoder.onnx", o);
         nDec.load(m_dir + "/decoder.onnx", o);
@@ -430,6 +485,7 @@ private:
 
     QString m_name, m_dir, m_device, m_modelKey;
     int S, M, G, m_maxMem, m_maxPtr;
+    bool m_batch = false;
     float mean[3], sd[3];
     Net nEnc, nDec, nAtt, nMem, nPrompt;
     mutable Lru<QString, FeaturesPtr> m_cache;

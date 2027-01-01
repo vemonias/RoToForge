@@ -204,6 +204,8 @@ bool AiEngine::step(Run& r) {
             r.nextIndex = f + dir;
             r.next = std::async(std::launch::async, [this, &q, f, dir] { return load(q.media, f + dir, dir); });
         }
+        std::vector<ObjectState*> states;
+        std::vector<Run::Obj*> tracked;
         for (auto& o : r.objs) {
             if (!o.active) continue;
             const Layer& l = q.layers[o.layer];
@@ -215,14 +217,20 @@ bool AiEngine::step(Run& r) {
                 emit maskReady(q.clipId, l.id, f, k, l.promptsHash(), l.trackGeneration, false);
                 continue;
             }
+            if (q.correction && !q.extend && !l.masks.value(f)) { o.active = false; continue; }
+            states.push_back(&s);
+            tracked.push_back(&o);
+        }
+        const auto fields = states.empty() ? std::vector<cv::Mat>() : m_backend->trackMany(frame, states, dir);
+        for (size_t i = 0; i < fields.size(); ++i) {
+            auto& o = *tracked[i];
+            const Layer& l = q.layers[o.layer];
             const MaskPtr old = l.masks.value(f);
-            if (q.correction && !q.extend && !old) { o.active = false; continue; }
-            const cv::Mat field = m_backend->track(frame, s, dir);
             if (q.correction && old) {
-                o.same = nearlyEqual(field, old->field) ? o.same + 1 : 0;
+                o.same = nearlyEqual(fields[i], old->field) ? o.same + 1 : 0;
                 if (o.same >= 4) o.active = false;
             }
-            emit maskReady(q.clipId, l.id, f, makeMask(field), l.promptsHash(), l.trackGeneration, false);
+            emit maskReady(q.clipId, l.id, f, makeMask(fields[i]), l.promptsHash(), l.trackGeneration, false);
         }
         m_ms = t.nsecsElapsed() / 1e6;
         m_cacheBytes = m_backend->cacheBytes();

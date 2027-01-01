@@ -6,7 +6,7 @@
 
 Python is only needed for this one-time conversion. The app itself never calls it.
 
-Graphs (one object, one frame):
+Graphs (one frame; all but the encoder and mask_prompt take several objects, b, at once):
   encoder           pixels -> feat_s0, feat_s1, vision, vision_nomem
   decoder           features + prompts -> mask logits, iou, object pointer, object score
   memory_encoder    vision + mask logits -> spatial memory
@@ -65,30 +65,32 @@ class Decoder(nn.Module):
 
     def forward(self, feat_s0, feat_s1, vision, points, labels, mask_input, has_mask, multimask):
         m = self.m
+        b = points.shape[0]
+        feat_s0, feat_s1 = (f.expand(b, -1, -1, -1) for f in (feat_s0, feat_s1))
         sparse = m.prompt_encoder._embed_points(points.unsqueeze(1), labels.unsqueeze(1), pad=True)
         dense = m.prompt_encoder.mask_embed(mask_input)
         none = m.prompt_encoder.no_mask_embed.weight.reshape(1, -1, 1, 1)
-        dense = torch.where(has_mask.reshape(1, 1, 1, 1) > 0.5, dense, none.expand_as(dense))
+        dense = torch.where(has_mask.reshape(-1, 1, 1, 1) > 0.5, dense, none.expand_as(dense))
         masks, ious, _, score = m.mask_decoder(
-            image_embeddings=vision, image_positional_embeddings=self.image_pe,
+            image_embeddings=vision, image_positional_embeddings=self.image_pe.expand(b, -1, -1, -1),
             sparse_prompt_embeddings=sparse, dense_prompt_embeddings=dense,
             multimask_output=False, high_resolution_features=[feat_s0, feat_s1])
-        masks, ious, score = masks[:, 0], ious[:, 0], score.reshape(1, 1)  # 1x4xHxW, 1x4, 1x1
+        masks, ious, score = masks[:, 0], ious[:, 0], score.reshape(-1, 1)  # bx4xHxW, bx4, bx1
         tokens = self._tokens[:, 0, 2:6]
 
         best = ious[:, 1:].argmax(-1) + 1
         stable = self._stability(masks[:, 0]) >= m.mask_decoder.dynamic_multimask_stability_thresh
         single = torch.where(stable, torch.zeros_like(best), best)
-        multi = multimask.reshape(1) > 0.5
+        multi = multimask.reshape(-1) > 0.5
         pick = torch.where(multi, best, single)
         # The single-mask path always takes its pointer from token 0, as in the reference model.
         tok = torch.where(multi, best, torch.zeros_like(best))
 
-        mask = masks.gather(1, pick.reshape(1, 1, 1, 1).expand(1, 1, *masks.shape[-2:]))
-        iou = ious.gather(1, pick.reshape(1, 1))
-        token = tokens.gather(1, tok.reshape(1, 1, 1).expand(1, 1, tokens.shape[-1]))[:, 0]
+        mask = masks.gather(1, pick.reshape(-1, 1, 1, 1).expand(-1, 1, *masks.shape[-2:]))
+        iou = ious.gather(1, pick.reshape(-1, 1))
+        token = tokens.gather(1, tok.reshape(-1, 1, 1).expand(-1, 1, tokens.shape[-1]))[:, 0]
         seen = (score > 0).float()
-        mask = torch.where(score.reshape(1, 1, 1, 1) > 0, mask, torch.full_like(mask, NO_OBJ_SCORE))
+        mask = torch.where(score.reshape(-1, 1, 1, 1) > 0, mask, torch.full_like(mask, NO_OBJ_SCORE))
         pointer = seen * m.object_pointer_proj(token) + (1 - seen) * m.no_object_pointer
         return mask, iou, pointer, score
 
@@ -101,11 +103,11 @@ class MemoryEncoder(nn.Module):
     def forward(self, vision, mask_logits, score, binarize):
         m = self.m
         x = F.interpolate(mask_logits, size=(m.image_size, m.image_size), mode="bilinear", align_corners=False)
-        x = torch.where(binarize.reshape(1, 1, 1, 1) > 0.5, (x > 0).float(), torch.sigmoid(x))
+        x = torch.where(binarize.reshape(-1, 1, 1, 1) > 0.5, (x > 0).float(), torch.sigmoid(x))
         x = x * m.config.sigmoid_scale_for_mem_enc + m.config.sigmoid_bias_for_mem_enc
-        feats, _ = m.memory_encoder(vision, x)
+        feats, _ = m.memory_encoder(vision.expand(x.shape[0], -1, -1, -1), x)
         if m.occlusion_spatial_embedding_parameter is not None:
-            seen = (score > 0).float().reshape(1, 1, 1, 1)
+            seen = (score > 0).float().reshape(-1, 1, 1, 1)
             feats = feats + (1 - seen) * m.occlusion_spatial_embedding_parameter[..., None, None]
         return feats
 
@@ -122,26 +124,27 @@ class MemoryAttention(nn.Module):
         self.register_buffer("vision_pos", vpos.clone())                          # HW x 1 x 256
 
     def forward(self, vision, memories, memory_offset, pointers, pointer_offset):
+        # memories: b x m x 64 x H x W, pointers: b x p x 256. The offsets are shared by all objects.
         # memory_offset: 0 for prompted frames, else frames back (1..6).
         # pointer_offset: signed frame distance / (pointer capacity - 1).
         m = self.m
-        hw, n, dim = vision.shape[2] * vision.shape[3], memories.shape[0], m.mem_dim
-        cur = vision.flatten(2).permute(2, 0, 1)
-        mem = memories.flatten(2).permute(0, 2, 1).reshape(-1, 1, dim)
+        b, n, dim = memories.shape[0], memories.shape[1], m.mem_dim
+        cur = vision.flatten(2).permute(2, 0, 1).expand(-1, b, -1)
+        mem = memories.flatten(3).permute(1, 3, 0, 2).reshape(-1, b, dim)
         table = m.memory_temporal_positional_encoding.reshape(-1, dim)
         tpos = table[(memory_offset + m.num_maskmem - 1) % m.num_maskmem].reshape(n, 1, 1, dim)
-        mem_pos = (self.mem_pos.unsqueeze(0) + tpos).reshape(-1, 1, dim)
+        mem_pos = (self.mem_pos.unsqueeze(0) + tpos).reshape(-1, 1, dim).expand(-1, b, -1)
 
         splits = m.hidden_dim // dim
-        ptr = pointers.reshape(-1, 1, dim)
+        ptr = pointers.reshape(b, -1, dim).transpose(0, 1)
         ppos = m.temporal_positional_encoding_projection_layer(get_1d_sine_pe(pointer_offset, m.hidden_dim))
-        ppos = ppos.unsqueeze(1).expand(-1, splits, dim).reshape(-1, 1, dim)
+        ppos = ppos.unsqueeze(1).expand(-1, splits, dim).reshape(-1, 1, dim).expand(-1, b, -1)
         out = m.memory_attention(
-            current_vision_features=cur, current_vision_position_embeddings=self.vision_pos,
+            current_vision_features=cur, current_vision_position_embeddings=self.vision_pos.expand(-1, b, -1),
             memory=torch.cat([mem, ptr]), memory_posision_embeddings=torch.cat([mem_pos, ppos]),
             num_object_pointer_tokens=ptr.shape[0])
-        del hw
-        return out.reshape(1, -1, m.hidden_dim).transpose(1, 2).reshape(vision.shape)
+        # The layers return b x HW x 256, possibly with a leading axis.
+        return out.reshape(b, -1, m.hidden_dim).transpose(1, 2).reshape(b, m.hidden_dim, *vision.shape[2:])
 
 
 class MaskPrompt(nn.Module):
@@ -252,19 +255,24 @@ def export(model, out, resolution):
 
     save(enc, (px,), "encoder", ["pixels"], ["feat_s0", "feat_s1", "vision", "vision_nomem"])
     q = s // 4
+    b = 2  # any number works once exported
     save(MemoryAttention(model, px),
-         (v, torch.randn(3, 64, s // 16, s // 16), torch.tensor([0, 2, 1]), torch.randn(4, 256),
+         (v, torch.randn(b, 3, 64, s // 16, s // 16), torch.tensor([0, 2, 1]), torch.randn(b, 4, 256),
           torch.tensor([0.2, 0.1, 0.05, 0.4])),
          "memory_attention", ["vision", "memories", "memory_offset", "pointers", "pointer_offset"], ["conditioned"],
-         {"memories": {0: "m"}, "memory_offset": {0: "m"}, "pointers": {0: "p"}, "pointer_offset": {0: "p"}})
-    save(MemoryEncoder(model), (v, torch.randn(1, 1, q, q), torch.ones(1, 1), torch.zeros(1)),
-         "memory_encoder", ["vision", "mask_logits", "score", "binarize"], ["memory"])
+         {"memories": {0: "b", 1: "m"}, "memory_offset": {0: "m"}, "pointers": {0: "b", 1: "p"}, "pointer_offset": {0: "p"},
+          "conditioned": {0: "b"}})
+    save(MemoryEncoder(model), (v, torch.randn(b, 1, q, q), torch.ones(b, 1), torch.zeros(b)),
+         "memory_encoder", ["vision", "mask_logits", "score", "binarize"], ["memory"],
+         {"mask_logits": {0: "b"}, "score": {0: "b"}, "binarize": {0: "b"}, "memory": {0: "b"}})
     save(MaskPrompt(model), (torch.rand(1, 1, s, s),), "mask_prompt", ["mask"], ["mask_logits"])
     save(Decoder(model),
-         (f0, f1, vn, torch.tensor([[[100.0, 120.0], [300.0, 220.0]]]), torch.tensor([[1, 0]]),
-          torch.randn(1, 1, q, q), torch.ones(1), torch.zeros(1)),
+         (f0, f1, vn.repeat(b, 1, 1, 1), torch.tensor([[[100.0, 120.0], [300.0, 220.0]]] * b), torch.tensor([[1, 0]] * b),
+          torch.randn(b, 1, q, q), torch.ones(b), torch.zeros(b)),
          "decoder", ["feat_s0", "feat_s1", "vision", "points", "labels", "mask_input", "has_mask", "multimask"],
-         ["mask", "iou", "pointer", "score"], {"points": {1: "n"}, "labels": {1: "n"}})
+         ["mask", "iou", "pointer", "score"],
+         {"points": {0: "b", 1: "n"}, "labels": {0: "b", 1: "n"}, **{k: {0: "b"} for k in (
+             "vision", "mask_input", "has_mask", "multimask", "mask", "iou", "pointer", "score")}})
 
 
 def verify(model, out, resolution):
@@ -299,8 +307,8 @@ def verify(model, out, resolution):
         else:
             off = [0] + [t - k for k in range(1, t)]
             cond = S["memory_attention"].run(None, {
-                "vision": v, "memories": np.concatenate(mems), "memory_offset": np.array(off, np.int64),
-                "pointers": np.concatenate(ptrs),
+                "vision": v, "memories": np.stack(mems, 1), "memory_offset": np.array(off, np.int64),
+                "pointers": np.stack(ptrs, 1),
                 "pointer_offset": np.array([(t - k) / (cap - 1) for k in range(t)], np.float32)})[0]
             p, l, multi = np.zeros((1, 1, 2), np.float32), -np.ones((1, 1), np.int64), 1.0
         mask, _, ptr, score = S["decoder"].run(None, {
@@ -314,9 +322,34 @@ def verify(model, out, resolution):
         agree = float(((mask[0, 0] > 0) == (ref > 0)).mean())
         worst = max(worst, err / scale)
         print(f"  frame {t}: max error {err:.2e} (values up to {scale:.2f}), mask agreement {agree * 100:.3f}%")
+    worst = max(worst, verify_batch(S, v, f0, f1, s, rng))
     if worst > 2e-2:
         raise SystemExit("exported graphs do not match the PyTorch model")
     print("  exported graphs match PyTorch")
+
+
+def verify_batch(S, v, f0, f1, s, rng):
+    """Three different objects together must give what each gives alone."""
+    g, q, b = s // 16, s // 4, 3
+    mem, ptr = (rng.normal(size=x).astype(np.float32) for x in ((b, 2, 64, g, g), (b, 3, 256)))
+    off, poff = np.array([0, 1], np.int64), np.array([0.3, 0.2, 0.1], np.float32)
+
+    def chain(i):
+        n = len(mem[i])
+        c = S["memory_attention"].run(None, {"vision": v, "memories": mem[i], "memory_offset": off, "pointers": ptr[i], "pointer_offset": poff})[0]
+        out = S["decoder"].run(None, {
+            "feat_s0": f0, "feat_s1": f1, "vision": c, "points": np.zeros((n, 1, 2), np.float32), "labels": -np.ones((n, 1), np.int64),
+            "mask_input": np.zeros((n, 1, q, q), np.float32), "has_mask": np.zeros(n, np.float32), "multimask": np.ones(n, np.float32)})
+        return [c, *out, S["memory_encoder"].run(None, {"vision": v, "mask_logits": out[0], "score": out[3], "binarize": np.zeros(n, np.float32)})[0]]
+
+    together = chain(slice(0, b))
+    worst = 0.0
+    for i in range(b):
+        for x, y in zip(together, chain(slice(i, i + 1))):
+            assert x[i:i + 1].shape == y.shape, (x.shape, y.shape)
+            worst = max(worst, float(np.abs(x[i:i + 1] - y).max()) / max(1e-6, float(np.abs(y).max())))
+    print(f"  {b} objects at once: max relative difference {worst:.2e}")
+    return worst
 
 
 def main():
@@ -345,7 +378,7 @@ def main():
     c = model.config
     (out / "model.json").write_text(json.dumps({
         "name": f"SAM 2.1 {args.size.replace('-', ' ').title()}" + (f" ({args.resolution})" if args.resolution != 1024 else ""),
-        "backend": "sam2", "input_size": args.resolution, "mask_size": args.resolution // 4,
+        "backend": "sam2", "batch": True, "input_size": args.resolution, "mask_size": args.resolution // 4,
         "num_maskmem": c.num_maskmem, "max_object_pointers": c.max_object_pointers_in_encoder,
         "mean": [0.485, 0.456, 0.406], "std": [0.229, 0.224, 0.225]}, indent=2))
     if not args.no_verify:

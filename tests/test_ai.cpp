@@ -100,6 +100,49 @@ private slots:
         qInfo("%s on %s: mean IoU %.3f, worst %.3f, %.2f frames/s", qPrintable(e.backendName()), qPrintable(e.device()), sum / (n + 1), worst, n * 1000.0 / clock.elapsed());
         QVERIFY2(worst > minIou, qPrintable(QString("worst IoU %1").arg(worst)));
     }
+    void severalObjectsMatchOneByOne() {
+        const QString any = qEnvironmentVariable("ROTO_TEST_MODEL_ANY", model);
+        if (any.isEmpty()) QSKIP("No model folder");
+        AiOptions o;
+        o.modelDir = any;
+        auto b = createBackend(o);
+        VideoReader rd(media);
+        auto load = [&](int f) { AiFrame a; a.index = f; a.source = media.path; a.fullSize = media.size(); a.frameCount = N; a.rgba = rd.read(f); return a; };
+        // Three objects selected on one frame, and one that was also corrected earlier.
+        std::vector<FramePrompts> p(4);
+        p[0].points = {{centre(5), true}};
+        p[1].box = QRectF(10, 10, 60, 50);
+        p[2].points = {{{250, 150}, true}, {centre(5), false}};
+        p[3].points = {{{30, 150}, true}};
+        auto start = [&] {
+            std::vector<std::unique_ptr<ObjectState>> s;
+            for (size_t i = 0; i < p.size(); ++i) {
+                s.push_back(b->newObject());
+                if (i == 3) b->segment(load(3), *s[i], p[i]);
+                b->begin(load(5), *s[i], b->segment(load(5), *s[i], p[i]), true);
+            }
+            return s;
+        };
+        auto together = start(), alone = start();
+        std::vector<ObjectState*> ptrs;
+        for (auto& x : together) ptrs.push_back(x.get());
+        qint64 msTogether = 0, msAlone = 0;
+        for (int f : {6, 7, 8}) {
+            const AiFrame a = load(f);
+            QElapsedTimer t;
+            b->track(a, *start()[0], 1);  // so that encoding the frame counts for neither
+            t.start();
+            const auto many = b->trackMany(a, ptrs, 1);
+            msTogether += t.restart();
+            QCOMPARE(many.size(), p.size());
+            for (size_t i = 0; i < p.size(); ++i) {
+                const cv::Mat one = b->track(a, *alone[i], 1);
+                QVERIFY2(cv::norm(many[i], one, cv::NORM_INF) <= 2, qPrintable(QString("object %1, frame %2").arg(i).arg(f)));
+            }
+            msAlone += t.elapsed();
+        }
+        qInfo("4 objects, 3 frames: %lld ms together, %lld ms one by one", msTogether, msAlone);
+    }
     void samNetworkPlumbing() {
         // With any model, random weights included: every path runs and shapes agree.
         const QString any = qEnvironmentVariable("ROTO_TEST_MODEL_ANY", model);
