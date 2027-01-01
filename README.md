@@ -34,6 +34,8 @@ PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig" cmake -B build -G Ninj
 
 **Windows**: needs Visual Studio 2022, Qt (MSVC build), OpenCV 4, and a shared FFmpeg 7 with pkg-config files. The `windows` job in `.github/workflows/build.yml` lists every step.
 
+Homebrew has deprecated `opencv@4` and plans to disable it on 9 July 2027. OpenCV 5 is not supported yet.
+
 ONNX Runtime comes in several builds. Choose with `-DROTO_ORT_FLAVOR=`:
 
 | Flavor | Runs the AI on |
@@ -78,7 +80,7 @@ Without a model, the app uses a built-in "classic" engine: colour segmentation p
 | [ and ] | Brush size | X | Keep or remove |
 | Q B R P G | Simple: click, brush, box, paint, pan | V P R E W U G | Advanced: select, pen, rectangle, ellipse, transform, tracker, pan |
 
-Command shortcuts can be changed in Preferences. Ctrl+click on an edge adds a point. Return ends an open spline.
+**M** turns sound on or off. All shortcuts, tool keys included, can be changed in Preferences. Ctrl+click on an edge adds a point. Return ends an open spline. To soften only part of an edge, select points and set **Point feather** in the Inspector.
 
 ## How it works
 
@@ -118,21 +120,24 @@ On a 4-core cloud CPU with **no GPU**; OpenGL was software-rendered too. 1080p H
 | Decode | about 110 frames/s |
 | Classic engine tracking | 10 frames/s |
 | SAM 2.1 tiny, 512 | 2.5 frames/s (IoU 0.984 on the synthetic test clip, 320 x 192) |
+| SAM 2.1 small, 512 | 2.5 frames/s (IoU 0.991) |
+| SAM 2.1 large, 512 | 0.7 frames/s (IoU 0.949) |
 | SAM 2.1 tiny, 1024 | 0.3 to 0.4 frames/s (IoU 0.995 on the same clip) |
 | Export ProRes 4444 with alpha, H.264 | 8 and 20 frames/s |
 
 ## Status
 
+Every push is built and tested on Linux, Windows and macOS (`.github/workflows/build.yml`). Those machines have no real GPU or sound card.
+
 Not tested yet, for lack of the hardware:
 
-- All GPU paths: CUDA, TensorRT, DirectML, CoreML and MIGraphX inference, and hardware video decoding and encoding. The code falls back to the CPU when one fails to start.
-- Windows and macOS builds.
-- SAM 2.1 sizes other than tiny.
+- AI on a GPU: CUDA, TensorRT, DirectML, CoreML and MIGraphX.
+- Video decoding and encoding on a GPU. If the GPU rejects a clip, the app continues on the CPU.
+- The speed of mattes rendered with OpenCL (Preferences, Performance; off by default). The result matches the CPU's on a software OpenCL device.
+- Sound on Windows and macOS. On Linux it stayed within about 30 ms of the picture on a virtual sound device.
 
 Known limits:
 
-- Several objects are tracked one after another within a frame, not as a batch. They share the image encoder's work.
-- Mattes are rendered on the CPU. Blurs can use OpenCL; display is OpenGL.
-- Sound is kept on export but not played in the app.
-- Feather applies to a whole shape, not to single points.
-- The single-letter tool keys cannot be changed in Preferences.
+- OpenCL covers AI object mattes and blurs. Spline shapes, point feather and growing or shrinking an edge run on the CPU.
+- Several objects are tracked as one batch only with models exported by the current `tools/export_sam2.py`. Export older ones again. On a CPU this is barely faster.
+- SAM 2.1 base-plus can select too little from a single click plus a removal click; on the test clip its first selection scored 0.83. A box or a second click fixed it (0.97 to 0.99).
