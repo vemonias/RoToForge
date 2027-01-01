@@ -46,7 +46,9 @@ pip install -r tools/requirements.txt
 python tools/export_sam2.py --size tiny
 ```
 
-This writes `models/sam2.1-tiny/` and checks the exported network against the original. Sizes are `tiny`, `small`, `base-plus` and `large`. `--resolution 512` makes a faster, less detailed model. The app looks in `models` next to the program, in the folder it is started from, in its data folder, and in the folder set in Preferences.
+If Hugging Face is blocked on your network, download Meta's own checkpoint (`https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt`) and add `--checkpoint sam2.1_hiera_tiny.pt`. The small configuration file still comes from huggingface.co.
+
+This writes `models/sam2.1-tiny/` and checks the exported network against the original. Sizes are `tiny`, `small`, `base-plus` and `large`. `--resolution 512` makes a faster, less detailed model; **use it if you have no GPU**. The app looks in `models` next to the program, in the folder it is started from, in its data folder, and in the folder set in Preferences.
 
 Without a model, the app uses a built-in "classic" engine: colour segmentation plus optical flow. It is fast and handles distinct objects, but it does not know what an object is, so expect more corrections.
 
@@ -95,3 +97,33 @@ ctest --test-dir build --output-on-failure
 ```
 
 The UI tests need a display with OpenGL; `xvfb-run` works. `cmake --build build --target bench` builds a benchmark: `bench clip.mp4 <x> <y>`.
+
+## Measured performance
+
+On a 4-core cloud CPU with **no GPU**; OpenGL was software-rendered too. 1080p H.264 unless noted.
+
+| | |
+|---|---|
+| Playback with mask overlay | 25 of 25 frames/s |
+| Longest UI pause while tracking | 54 ms |
+| Decode | about 110 frames/s |
+| Classic engine tracking | 10 frames/s |
+| SAM 2.1 tiny, 512 | 2.5 frames/s (IoU 0.984 on the synthetic test clip, 320 x 192) |
+| SAM 2.1 tiny, 1024 | 0.3 to 0.4 frames/s (IoU 0.995 on the same clip) |
+| Export ProRes 4444 with alpha, H.264 | 8 and 20 frames/s |
+
+## Status
+
+Not tested yet, for lack of the hardware:
+
+- All GPU paths: CUDA, TensorRT, DirectML, CoreML and MIGraphX inference, and hardware video decoding and encoding. The code falls back to the CPU when one fails to start.
+- Windows and macOS builds.
+- SAM 2.1 sizes other than tiny.
+
+Known limits:
+
+- Several objects are tracked one after another within a frame, not as a batch. They share the image encoder's work.
+- Mattes are rendered on the CPU. Blurs can use OpenCL; display is OpenGL.
+- Sound is kept on export but not played in the app.
+- Feather applies to a whole shape, not to single points.
+- The single-letter tool keys cannot be changed in Preferences.

@@ -1,4 +1,5 @@
 #include <QtTest>
+#include "ai/Backend.h"
 #include "mask/Render.h"
 #include "mask/Shape.h"
 #include "project/Document.h"
@@ -209,6 +210,18 @@ private slots:
         QVERIFY(ProjectFile::load(r.orphans()[0].file, q, nullptr));
         Recovery::discard(r.orphans()[0]);
         QCOMPARE(r.orphans().size(), 0);
+    }
+    void uncertaintyIsNotTransparency() {
+        cv::Mat f(40, 40, CV_8U, cv::Scalar(0));
+        f(cv::Rect(10, 10, 20, 20)) = 200;
+        f.at<uchar>(20, 20) = 130;  // unsure, but deep inside
+        f.at<uchar>(3, 3) = 120;    // unsure, but far outside
+        f.at<uchar>(9, 15) = 120;   // the edge stays soft
+        confineSoftness(f);
+        const cv::Mat a = MaskRenderer::fieldToAlpha(f, {40, 40});
+        QCOMPARE(a.at<float>(20, 20), 1.f);
+        QCOMPARE(a.at<float>(3, 3), 0.f);
+        QVERIFY(a.at<float>(9, 15) > 0.1f && a.at<float>(9, 15) < 0.9f);
     }
 };
 QTEST_MAIN(TestCore)

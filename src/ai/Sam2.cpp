@@ -418,6 +418,7 @@ private:
     static cv::Mat logitsToField(const cv::Mat& l) {
         cv::Mat f;
         l.convertTo(f, CV_8U, kFieldPerLogit, 128);
+        confineSoftness(f);
         return f;
     }
     cv::Mat fieldToLogits(const cv::Mat& f) const {

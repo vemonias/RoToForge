@@ -1,4 +1,5 @@
 #include "ai/Backend.h"
+#include <opencv2/imgproc.hpp>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -30,6 +31,17 @@ std::unique_ptr<SegmentationBackend> createBackend(const AiOptions& o) {
     const QString kind = QJsonDocument::fromJson(f.readAll())["backend"].toString();
     if (kind == "sam2") return createSam2(o);
     throw std::runtime_error("Unknown model type: " + kind.toStdString());
+}
+
+void confineSoftness(cv::Mat& field) {
+    const cv::Mat inside = field >= 128, k = cv::getStructuringElement(cv::MORPH_RECT, {3, 3});
+    cv::Mat core, near;
+    cv::erode(inside, core, k);
+    cv::dilate(inside, near, k);
+    cv::Mat t = cv::max(field, 160);
+    t.copyTo(field, core);
+    t = cv::min(field, 96);
+    t.copyTo(field, near == 0);
 }
 
 QVector<PromptPoint> promptPoints(const FramePrompts& p, int maxPerStroke) {

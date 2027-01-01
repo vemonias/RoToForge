@@ -153,6 +153,55 @@ class MaskPrompt(nn.Module):
         return self.conv(mask)
 
 
+def rename_official(key):
+    """Maps a parameter name of Meta's sam2.1_hiera_*.pt to the transformers name."""
+    import re
+    fixed = {
+        "maskmem_tpos_enc": "memory_temporal_positional_encoding", "no_mem_embed": "no_memory_embedding",
+        "no_mem_pos_enc": "no_memory_positional_encoding", "no_obj_ptr": "no_object_pointer",
+        "no_obj_embed_spatial": "occlusion_spatial_embedding_parameter",
+        "sam_prompt_encoder.pe_layer.positional_encoding_gaussian_matrix": "shared_image_embedding.positional_embedding"}
+    if key in fixed:
+        return fixed[key]
+    mlp3 = {"0": "proj_in", "1": "layers.0", "2": "proj_out"}
+    key = re.sub(r"(output_hypernetworks_mlps\.\d|iou_prediction_head|pred_obj_score_head|obj_ptr_proj)\.layers\.(\d)",
+                 lambda m: f"{m[1]}.{mlp3[m[2]]}", key)
+    key = re.sub(r"\.mlp\.layers\.(\d)", lambda m: ".mlp." + ("proj_in", "proj_out")[int(m[1])], key)
+    down = {"0": "conv1", "1": "layer_norm1", "3": "conv2", "4": "layer_norm2", "6": "conv3"}
+    key = re.sub(r"mask_downscaling\.(\d)", lambda m: "mask_embed." + down[m[1]], key)
+    up = {"0": "upscale_conv1", "1": "upscale_layer_norm", "3": "upscale_conv2"}
+    key = re.sub(r"output_upscaling\.(\d)", lambda m: up[m[1]], key)
+    key = key.replace("mask_downsampler.encoder.12.", "mask_downsampler.final_conv.")
+    key = re.sub(r"mask_downsampler\.encoder\.(\d+)", lambda m: f"mask_downsampler.layers.{int(m[1]) // 3}." + ("conv", "layer_norm")[int(m[1]) % 3], key)
+    key = re.sub(r"(neck\.convs\.\d)\.conv", r"\1", key)
+    if key.startswith("memory_encoder."):
+        for a, b in (("pix_feat_proj", "feature_projection"), ("out_proj", "projection"), ("fuser.", "memory_fuser."), ("gamma", "scale"),
+                     (".dwconv", ".depthwise_conv"), ("pwconv", "pointwise_conv"), (".norm.", ".layer_norm.")):
+            key = key.replace(a, b)
+    for a, b in (("image_encoder.trunk", "vision_encoder.backbone"), ("image_encoder.neck", "vision_encoder.neck"), ("patch_embed.proj.", "patch_embed.projection."),
+                 ("sam_prompt_encoder", "prompt_encoder"), ("sam_mask_decoder", "mask_decoder"), ("obj_ptr_proj", "object_pointer_proj"),
+                 ("obj_ptr_tpos_proj", "temporal_positional_encoding_projection_layer"), ("norm_final_attn", "layer_norm_final_attn"), ("memory_attention.norm.", "memory_attention.layer_norm.")):
+        key = key.replace(a, b)
+    key = re.sub(r"\.norm(\d)\.", r".layer_norm\1.", key)
+    return re.sub(r"(self_attn|cross_attn\w*|final_attn\w*)\.out_proj", r"\1.o_proj", key)
+
+
+def load_official(path, size, resolution):
+    """Loads Meta's original checkpoint. Strict: every tensor has to find its place."""
+    cfg = Sam2VideoConfig.from_pretrained(REPOS[size])
+    if resolution != 1024:
+        set_resolution(cfg, resolution)
+    cfg._attn_implementation = "eager"
+    m = Sam2VideoModel(cfg)
+    src = torch.load(path, map_location="cpu", weights_only=True)["model"]
+    points = [src.pop(f"sam_prompt_encoder.point_embeddings.{i}.weight") for i in range(4)]
+    state = {rename_official(k): v for k, v in src.items()}
+    state["prompt_encoder.point_embed.weight"] = torch.cat(points)
+    state["prompt_encoder.shared_embedding.positional_embedding"] = state["shared_image_embedding.positional_embedding"]
+    m.load_state_dict(state, strict=True)
+    return m
+
+
 def load_model(args):
     if args.random_weights:  # graph testing only
         cfg = Sam2VideoConfig()
@@ -163,6 +212,8 @@ def load_model(args):
             for p in m.parameters():
                 if p.abs().sum() == 0:
                     p.normal_(0, 0.05)
+    elif args.checkpoint and args.checkpoint.endswith(".pt"):
+        m = load_official(args.checkpoint, args.size, args.resolution)
     else:
         src = args.checkpoint or REPOS[args.size]
         kw = {"attn_implementation": "eager"}
@@ -271,7 +322,7 @@ def verify(model, out, resolution):
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--size", choices=REPOS, default="tiny")
-    a.add_argument("--checkpoint", help="local Hugging Face model folder to use instead of downloading")
+    a.add_argument("--checkpoint", help="use this instead of downloading: a Hugging Face model folder, or Meta's sam2.1_hiera_*.pt")
     a.add_argument("--resolution", type=int, default=1024, help="inference size; 512 is ~4x faster, less precise")
     a.add_argument("--out", type=Path, default=Path(__file__).resolve().parent.parent / "models")
     a.add_argument("--no-verify", action="store_true")

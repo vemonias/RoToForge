@@ -61,6 +61,10 @@ std::unique_ptr<SegmentationBackend> createBackend(const AiOptions& o);  // thro
 std::unique_ptr<SegmentationBackend> createSam2(const AiOptions& o);
 std::unique_ptr<SegmentationBackend> createClassic();
 
+// A model's uncertainty is not transparency: pixels away from the boundary of a mask field become
+// fully inside or fully outside, so only the edge itself can be soft.
+void confineSoftness(cv::Mat& field);
+
 // Prompt strokes become evenly spaced point prompts.
 QVector<PromptPoint> promptPoints(const FramePrompts& p, int maxPerStroke);
 }  // namespace roto
