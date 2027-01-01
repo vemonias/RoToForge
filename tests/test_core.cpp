@@ -380,7 +380,7 @@ private slots:
             assets.append(QJsonObject{{"name", name}, {"size", body.size()}, {"browser_download_url", web.url("/" + name)},
                                       {"digest", "sha256:" + QString::fromLatin1(QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex())}});
         };
-        for (auto& n : names) add("sam2.1-base-plus-512", n, n == "model.json" ? R"({"name":"Big","backend":"sam2"})" : QByteArray(50000, 'b'));
+        for (auto& n : names) add("sam2.1-base-plus-512", n, n == "model.json" ? QByteArray(R"({"name":"Big","backend":"sam2"})") : QByteArray(50000, 'b'));
         for (auto& n : names) add("sam2.1-small", n, QByteArray(20, 's'));
         add("sam2.1-large", "encoder.onnx", "not all files are there");
         add("../sam2.1", "model.json", "a path, not a name");
