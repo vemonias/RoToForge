@@ -1,0 +1,101 @@
+# Builds the app and runs every test suite on each supported system.
+name: Build and test
+on:
+  push:
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:  # a newer push replaces a run that is still going
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ninja-build pkg-config qt6-base-dev qt6-svg-dev libopencv-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev xvfb libgl1-mesa-dri
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --target all bench
+      - name: Test
+        run: xvfb-run -a -s "-screen 0 1600x1200x24" ctest --test-dir build --output-on-failure
+
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libraries
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: brew install --quiet ninja pkgconf qt ffmpeg opencv
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --target all bench
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  windows:
+    name: Windows
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      QT_VERSION: 6.8.3
+      OPENCV_VERSION: 4.10.0
+      DEPS: C:\deps
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: deps
+        with:
+          path: C:\deps
+          key: windows-deps-1-qt${{ env.QT_VERSION }}-cv${{ env.OPENCV_VERSION }}-ffmpeg7.1
+      - name: Install libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force $env:DEPS | Out-Null
+          pip install --quiet aqtinstall
+          # The default archives include the software OpenGL the window tests run on.
+          python -m aqt install-qt windows desktop $env:QT_VERSION win64_msvc2022_64 -O "$env:DEPS\qt"
+          curl.exe -sSfL -o opencv.exe "https://github.com/opencv/opencv/releases/download/$env:OPENCV_VERSION/opencv-$env:OPENCV_VERSION-windows.exe"
+          7z x opencv.exe "-o$env:DEPS" -y | Out-Null
+          Remove-Item -Recurse -Force opencv.exe, "$env:DEPS\opencv\sources"
+          & "$env:CONDA\Scripts\conda.exe" create -q -y -p "$env:DEPS\ffmpeg" --override-channels -c conda-forge "ffmpeg=7.1" pkg-config
+      - name: Set paths
+        run: |
+          $ff = "$env:DEPS\ffmpeg\Library"
+          $qt = "$env:DEPS\qt\$env:QT_VERSION\msvc2022_64"
+          $cv = "$env:DEPS\opencv\build\x64\vc16"
+          "$qt\bin", "$cv\bin", "$ff\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "PKG_CONFIG_PATH=$ff\lib\pkgconfig" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "CMAKE_PREFIX_PATH=$qt;$env:DEPS\opencv\build" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Configure
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DPKG_CONFIG_EXECUTABLE=C:/deps/ffmpeg/Library/bin/pkg-config.exe
+      - name: Build
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cmake --build build --target all bench
+      - name: Test
+        env:
+          QT_OPENGL: software  # the runner has no graphics driver
+        run: ctest --test-dir build --output-on-failure
