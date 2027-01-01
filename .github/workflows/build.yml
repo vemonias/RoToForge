@@ -115,7 +115,6 @@ jobs:
         if: env.PACKAGE == 'true'
         run: |
           version=$(sed -n 's/^project(RotoForge VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
-          mkdir dist
           packaging/macos.sh build models "dist/RotoForge-$version-macos-arm64.dmg"
       - uses: actions/upload-artifact@v4
         if: env.PACKAGE == 'true'

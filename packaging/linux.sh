@@ -3,6 +3,7 @@
 set -euo pipefail
 build=$(realpath "$1") models=$(realpath "$2") out=$(realpath -m "$3") here=$(dirname "$(realpath "$0")")
 work=$(mktemp -d)
+mkdir -p "$(dirname "$out")"
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 get() {  # the checksum pins the exact tool
