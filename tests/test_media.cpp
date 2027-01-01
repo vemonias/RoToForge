@@ -1,0 +1,132 @@
+#include "TestClip.h"
+#include <QProcess>
+#include "export/Exporter.h"
+#include "mask/Shape.h"
+#include "media/Av.h"
+#include "media/FrameServer.h"
+using namespace roto;
+using namespace testclip;
+
+class TestMedia : public QObject {
+    Q_OBJECT
+    QTemporaryDir t;
+private slots:
+    void readsExactFrames_data() {
+        QTest::addColumn<QString>("format");
+        QTest::addColumn<QString>("file");
+        for (auto& f : outputFormats()) QTest::newRow(qPrintable(f.id)) << f.id << "rt_" + f.id + "." + f.extension;
+    }
+    // Writes every available format, reads it back in random order and compares pixels.
+    void readsExactFrames() {
+        QFETCH(QString, format);
+        QFETCH(QString, file);
+        const bool seq = findFormat(format)->isSequence;
+        write(t.filePath(file), format, N, findFormat(format)->bitDepths.first());
+        VideoReader r(seq ? t.filePath("rt_" + format + ".0001." + findFormat(format)->extension) : t.filePath(file));
+        QCOMPARE(r.info().frameCount, N);
+        QCOMPARE(r.info().size(), QSize(W, H));
+        if (!seq) QVERIFY(std::abs(r.info().fps() - 23.976) < 0.01);
+        const double tol = format == "exr" || format.startsWith("png") || format == "tiff" || format == "qtrle" || format == "ffv1" ? 0.6 : 7;
+        for (int f : {0, 17, 3, 4, 23, 22, 10}) {
+            const double self = meanDiff(r.read(f), frame(f)), other = meanDiff(r.read(f), frame(f ? f - 1 : 1));
+            QVERIFY2(self < tol, qPrintable(QString("frame %1 differs by %2").arg(f).arg(self)));
+            QVERIFY(self < other);  // really this frame, not a neighbour
+        }
+    }
+    void halfSizeAndCache() {
+        const QString p = write(t.filePath("a.mp4"), "h264");
+        FrameCache cache(64 << 20);
+        CachedReader r(VideoReader(p).info(), cache, false);
+        QCOMPARE(r.get(20, 2, -1).cols, W / 2);
+        QVERIFY(cache.contains({p, 12, 2}));  // backwards reads decode a run at once
+    }
+    void frameServerDelivers() {
+        const QString p = write(t.filePath("s.mp4"), "h264");
+        FrameServer s(256 << 20);
+        s.setSource(VideoReader(p).info());
+        s.request(5, 1, 1, 0, N - 1);
+        QTRY_VERIFY(s.has(5, 1) && s.has(N - 1, 1));
+        QVERIFY(meanDiff(s.cached(5, 1), frame(5)) < 7);
+    }
+    void rejectsNonsense() {
+        QFile f(t.filePath("bad.mp4"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("nope");
+        f.close();
+        QVERIFY_THROWS_EXCEPTION(MediaError, VideoReader(f.fileName()));
+        QVERIFY_THROWS_EXCEPTION(MediaError, VideoReader(t.filePath("missing.mov")));
+    }
+
+    void exportsAlpha_data() {
+        QTest::addColumn<QString>("format");
+        for (auto& f : outputFormats())
+            if (f.alpha) QTest::newRow(qPrintable(f.id)) << f.id;
+    }
+    void exportsAlpha() {
+        QFETCH(QString, format);
+        const auto* of = findFormat(format);
+        Clip c;
+        c.media = VideoReader(write(t.filePath("src.mov"), "pngmov")).info();
+        Layer l;
+        l.spline = shape::ellipse({centre(0).x() - R, centre(0).y() - R, 2 * R, 2 * R}, 0);
+        l.track[5] = {};
+        l.track[6] = QTransform::fromTranslate(30, 6);
+        c.layers = {l};
+        ExportSettings s;
+        s.formatId = format;
+        s.path = t.filePath("out_" + format + "." + of->extension);
+        s.bitDepth = of->bitDepths.last();
+        s.first = 2;
+        s.last = 9;
+        Exporter e;
+        QSignalSpy done(&e, &Exporter::finished);
+        e.start(c, s, false);
+        QVERIFY(done.wait(30000));
+        QVERIFY2(done[0][0].toBool(), qPrintable(done[0][1].toString()));
+        VideoReader r(of->isSequence ? t.filePath("out_" + format + ".0001." + of->extension) : s.path);
+        QCOMPARE(r.info().frameCount, 8);
+        QVERIFY(r.info().hasAlpha);
+        for (int i : {0, 7}) {  // file frame i is clip frame i + 2
+            const cv::Mat m = r.read(i);
+            cv::Mat a;
+            cv::extractChannel(m, a, 3);
+            QVERIFY2(iou(a, truth(i + 2 >= 6 ? 6 : 0)) > 0.985, qPrintable(QString::number(iou(a, truth(i + 2 >= 6 ? 6 : 0)))));
+            const auto inside = m.at<cv::Vec4b>(int(centre(i + 2 >= 6 ? 6 : 0).y()), int(centre(i + 2 >= 6 ? 6 : 0).x()));
+            const auto want = frame(i + 2).at<cv::Vec4b>(int(centre(i + 2 >= 6 ? 6 : 0).y()), int(centre(i + 2 >= 6 ? 6 : 0).x()));
+            for (int k = 0; k < 3; ++k) QVERIFY(std::abs(inside[k] - want[k]) < 16);
+        }
+    }
+    void keepsVariableTimingAndAudio() {
+        const QString src = t.filePath("vfr.mp4");
+        QProcess p;  // one second at 30 fps, one at 10 fps, with a tone
+        p.start("ffmpeg", {"-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x192:r=30:d=2", "-f", "lavfi", "-i", "sine=d=2", "-vf",
+                           "select='lt(t,1)+not(mod(n,3))'", "-fps_mode", "vfr", "-c:v", "libx264", "-c:a", "aac", src});
+        if (!p.waitForFinished(30000) || p.exitCode()) QSKIP("ffmpeg command line tool not available");
+        VideoReader in(src);
+        Clip c;
+        c.media = in.info();
+        QVERIFY(c.media.hasAudio);
+        ExportSettings s;
+        s.path = t.filePath("vfr_out.mov");
+        s.last = c.media.frameCount - 1;
+        Exporter e;
+        QSignalSpy done(&e, &Exporter::finished);
+        e.start(c, s, false);
+        QVERIFY(done.wait(30000));
+        QVERIFY2(done[0][0].toBool(), qPrintable(done[0][1].toString()));
+        VideoReader out(s.path);
+        QCOMPARE(out.info().frameCount, c.media.frameCount);
+        QVERIFY(out.info().hasAudio);
+        for (int f = 0; f < c.media.frameCount; ++f) QVERIFY(std::abs(out.timeOf(f) - in.timeOf(f)) < 0.002);
+    }
+    void linearExr() {
+        // 50% sRGB grey is 0.214 in linear light, and comes back as the same grey for display.
+        ExportSettings s;
+        s.formatId = "exr";
+        cv::Mat g(8, 8, CV_8UC4, cv::Scalar(128, 128, 128, 255));
+        const cv::Mat o = Exporter::compose(g, {}, 0, s, false, g);
+        QVERIFY(std::abs(o.at<cv::Vec4f>(3, 3)[0] - 0.2158f) < 0.001f);
+    }
+};
+QTEST_MAIN(TestMedia)
+#include "test_media.moc"

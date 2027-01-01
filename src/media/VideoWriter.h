@@ -1,0 +1,43 @@
+// Encodes RGBA frames to a movie or image sequence.
+#pragma once
+#include <QString>
+#include <QVector>
+#include <memory>
+#include <opencv2/core.hpp>
+#include "media/VideoReader.h"
+
+namespace roto {
+
+struct OutputFormat {
+    QString id, label, extension;  // extension without dot
+    bool isSequence, alpha;
+    QVector<int> bitDepths;  // per channel; 32 means float
+    QString note;
+};
+// Only formats whose encoder exists in this FFmpeg build (and, for GPU encoders, this machine).
+const QVector<OutputFormat>& outputFormats();
+const OutputFormat* findFormat(const QString& id);
+
+struct WriterConfig {
+    QString path, formatId;
+    int width = 0, height = 0, bitDepth = 8;
+    int fpsNum = 25, fpsDen = 1;
+    int quality = 80;       // 1..100
+    int startNumber = 1;    // sequences
+    QVector<double> times;  // per-frame seconds; empty means constant rate
+    AudioSource audio;      // copied without re-encoding when the container allows it
+};
+
+class VideoWriter {
+public:
+    explicit VideoWriter(const WriterConfig& c);
+    ~VideoWriter();
+    // CV_8UC4, CV_16UC4 or CV_32FC4 RGBA. Float is linear light; write it only to float formats.
+    void write(const cv::Mat& rgba);
+    void finish();
+    QString audioNote() const;  // why audio was left out, if it was
+private:
+    struct Impl;
+    std::unique_ptr<Impl> d;
+};
+}  // namespace roto

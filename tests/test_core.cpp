@@ -1,0 +1,215 @@
+#include <QtTest>
+#include "mask/Render.h"
+#include "mask/Shape.h"
+#include "project/Document.h"
+#include "project/ProjectFile.h"
+#include "project/Recovery.h"
+#include "track/Tracker.h"
+using namespace roto;
+
+static double area(const cv::Mat& m) { return cv::sum(m)[0]; }
+static Layer splineLayer(const Spline& s) { Layer l; l.spline = s; return l; }
+static Clip demoClip() { Clip c; c.media.path = "/x/a.mov"; c.media.width = 200; c.media.height = 100; c.media.frameCount = 50; c.outFrame = 49; return c; }
+
+class TestCore : public QObject {
+    Q_OBJECT
+private slots:
+    void rasterAreaMatchesGeometry() {
+        QVector<Layer> ls{splineLayer(shape::ellipse({50, 20, 80, 60}, 0))};
+        auto m = MaskRenderer::render(ls, 0, {200, 100}, 1, {}, false);
+        QVERIFY(std::abs(area(m->alpha) - M_PI * 40 * 30) < 15);
+        auto half = MaskRenderer::render(ls, 0, {100, 50}, 0.5, {}, false);
+        QVERIFY(std::abs(area(half->alpha) * 4 - M_PI * 40 * 30) < 30);
+    }
+    void interpolation() {
+        PointTrack t;
+        t.keys[0] = {{0, 0}, {}, {}, Interp::Linear};
+        t.keys[10] = {{100, 50}, {}, {}, Interp::Hold};
+        t.keys[20] = {{0, 0}, {}, {}, Interp::Smooth};
+        QCOMPARE(t.at(5).p, QPointF(50, 25));
+        QCOMPARE(t.at(15).p, QPointF(100, 50));
+        QCOMPARE(t.at(20).p, QPointF(0, 0));
+        QCOMPARE(t.at(99).p, QPointF(0, 0));
+        QCOMPARE(t.at(-3).p, QPointF(0, 0));
+    }
+    void insertPointKeepsShapeOnEveryKey() {
+        Spline s = shape::ellipse({10, 10, 100, 60}, 0);
+        Spline other = shape::ellipse({40, 20, 60, 70}, 0);
+        for (int i = 0; i < 4; ++i) s.points[i].keys[12] = other.points[i].keys[0];
+        Spline t = s;
+        shape::insertPoint(t, 1, 0.3, 0);
+        QCOMPARE(t.points.size(), 5);
+        for (int f : {0, 12}) {
+            auto a = MaskRenderer::render({splineLayer(s)}, f, {200, 100}, 1, {}, false);
+            auto b = MaskRenderer::render({splineLayer(t)}, f, {200, 100}, 1, {}, false);
+            QVERIFY2(cv::norm(a->alpha, b->alpha, cv::NORM_INF) < 0.08, qPrintable(QString("%1 %2").arg(cv::norm(a->alpha, b->alpha, cv::NORM_INF)).arg(cv::norm(a->alpha, b->alpha, cv::NORM_L1))));
+        }
+    }
+    void blendOperations() {
+        Layer a = splineLayer(shape::rectangle({0, 0, 100, 100}, 0)), b = splineLayer(shape::rectangle({50, 0, 100, 100}, 0));
+        auto run = [&](BlendOp op) { b.op = op; return area(MaskRenderer::render({a, b}, 0, {200, 100}, 1, {}, false)->alpha); };
+        QCOMPARE(run(BlendOp::Add), 15000.0);
+        QCOMPARE(run(BlendOp::Subtract), 5000.0);
+        QCOMPARE(run(BlendOp::Intersect), 5000.0);
+        QCOMPARE(run(BlendOp::Difference), 10000.0);
+        a.op = BlendOp::Subtract;  // first in the stack: cuts from a full matte
+        QCOMPARE(area(MaskRenderer::render({a}, 0, {200, 100}, 1, {}, false)->alpha), 10000.0);
+    }
+    void groupsAreCompositedAsOne() {
+        Layer g; g.kind = LayerKind::Group; g.op = BlendOp::Subtract;
+        Layer base = splineLayer(shape::rectangle({0, 0, 200, 100}, 0));
+        Layer a = splineLayer(shape::rectangle({0, 0, 100, 100}, 0)), b = splineLayer(shape::rectangle({50, 0, 50, 100}, 0));
+        a.parentId = b.parentId = g.id;
+        b.op = BlendOp::Subtract;
+        QCOMPARE(area(MaskRenderer::render({base, g, a, b}, 0, {200, 100}, 1, {}, false)->alpha), 15000.0);
+    }
+    void edgeControls() {
+        cv::Mat a = MaskRenderer::render({splineLayer(shape::ellipse({60, 10, 80, 80}, 0))}, 0, {200, 100}, 1, {}, false)->alpha;
+        for (double px : {-6.0, -0.5, 0.5, 4.0}) {
+            const double r = std::sqrt(area(MaskRenderer::offsetEdge(a, px)) / M_PI);
+            QVERIFY2(std::abs(r - (40 + px)) < 0.35, qPrintable(QString("offset %1 gave radius %2").arg(px).arg(r)));
+        }
+        for (double s : {1.0, 2.9, 3.1, 8.0}) QVERIFY(std::abs(area(MaskRenderer::blur(a, s)) / area(a) - 1) < 0.03);
+    }
+    void refinementSnapsToImageEdge() {
+        cv::Mat img(100, 200, CV_8UC4, cv::Scalar(30, 30, 30, 255)), rough = cv::Mat::zeros(100, 200, CV_32F), want = rough.clone();
+        img(cv::Rect(100, 0, 100, 100)).setTo(cv::Scalar(220, 200, 180, 255));
+        want(cv::Rect(100, 0, 100, 100)).setTo(1);
+        rough(cv::Rect(103, 0, 97, 100)).setTo(1);  // three pixels off
+        const cv::Mat r = MaskRenderer::refineEdges(rough, img, 10, 0.5);
+        QVERIFY(r.at<float>(50, 98) < 0.02f && r.at<float>(50, 101) > 0.7f);
+        QVERIFY(cv::norm(r, want, cv::NORM_L1) < 0.6 * cv::norm(rough, want, cv::NORM_L1));
+    }
+    void renderKeyChangesOnlyWhenPixelsDo() {
+        Layer l = splineLayer(shape::rectangle({0, 0, 50, 50}, 0));
+        QVector<Layer> ls{l};
+        const size_t k = MaskRenderer::key(ls, 0, {200, 100});
+        QCOMPARE(MaskRenderer::key(ls, 7, {200, 100}), k);  // static shape: frames share one matte
+        ls[0].feather = 3;
+        QVERIFY(MaskRenderer::key(ls, 0, {200, 100}) != k);
+    }
+    void linkedAndParentedMotion() {
+        Layer a = splineLayer(shape::rectangle({0, 0, 10, 10}, 0)), b = a, g;
+        b.id = "b";
+        g.kind = LayerKind::Group;
+        a.track[5] = QTransform::fromTranslate(20, 0);
+        g.track[5] = QTransform::fromTranslate(0, 30);
+        b.linkId = a.id;
+        b.parentId = g.id;
+        QVector<Layer> ls{g, a, b};
+        QCOMPARE(effectiveTrack(ls, ls[2], 5).map(QPointF(0, 0)), QPointF(20, 30));
+        QVERIFY(dependsOn(ls, b.id, a.id));
+        QVERIFY(!dependsOn(ls, a.id, b.id));
+    }
+    void maskToSpline() {
+        cv::Mat a = MaskRenderer::render({splineLayer(shape::ellipse({50, 10, 100, 80}, 0))}, 0, {200, 100}, 1, {}, false)->alpha;
+        const auto s = shape::fromMask(a, 1.5, 3);
+        QCOMPARE(s.size(), 1);
+        QVERIFY(s[0].points.size() < 40);
+        cv::Mat b = MaskRenderer::render({splineLayer(s[0])}, 3, {200, 100}, 1, {}, false)->alpha;
+        QVERIFY(std::abs(area(b) / area(a) - 1) < 0.03);
+    }
+    void trackerSolve() {
+        TrackPoint p{"1", {{0, {10, 10}}, {1, {13, 14}}}}, q{"2", {{0, {20, 10}}, {1, {23, 14}}}};
+        QCOMPARE(solveTrackers({p}, 0)[1].map(QPointF(0, 0)), QPointF(3, 4));
+        const QPointF m = solveTrackers({p, q}, 0)[1].map(QPointF(0, 0));
+        QVERIFY(QLineF(m, QPointF(3, 4)).length() < 1e-3);
+    }
+
+    void undoRestoresAndMerges() {
+        Document d;
+        Project p; p.clips = {demoClip()}; p.activeClip = p.clips[0].id;
+        d.reset(p, {});
+        Layer l = splineLayer(shape::rectangle({0, 0, 50, 50}, 0));
+        d.edit("Add", [&](Clip& c) { c.layers.push_back(l); });
+        for (int i = 1; i <= 5; ++i) d.edit("Feather", [&](Clip& c) { c.layers[0].feather = i; }, "feather");
+        QCOMPARE(d.undo().count(), 2);
+        d.undo().undo();
+        QCOMPARE(d.clip()->layers[0].feather, 0.0);
+        d.undo().redo();
+        QCOMPARE(d.clip()->layers[0].feather, 5.0);
+        d.undo().undo(); d.undo().undo();
+        QVERIFY(d.clip()->layers.isEmpty());
+    }
+    void undoKeepsTrackingThatFinishedLater() {
+        Document d;
+        Clip c = demoClip();
+        Layer o; o.kind = LayerKind::Object; o.prompts[0].points = {{{5, 5}, true}};
+        c.layers = {o};
+        Project p; p.clips = {c}; p.activeClip = c.id;
+        d.reset(p, {});
+        d.edit("Feather", [&](Clip& k) { k.layers[0].feather = 4; });
+        const MaskPtr m = makeMask(cv::Mat(4, 4, CV_8U, cv::Scalar(200)));
+        QVERIFY(d.applyMask(c.id, o.id, 7, m, o.promptsHash(), 0));
+        QVERIFY(!d.applyMask(c.id, o.id, 8, m, o.promptsHash() + 1, 0));  // stale result
+        d.undo().undo();
+        QCOMPARE(d.clip()->layers[0].feather, 0.0);
+        QCOMPARE(d.clip()->layers[0].masks.value(7), m);
+    }
+    void projectRoundTrip() {
+        QTemporaryDir t;
+        Clip c = demoClip();
+        Layer s = splineLayer(shape::ellipse({10, 10, 50, 50}, 3));
+        s.track[4] = QTransform(1, 0.1, 0.001, 0, 1, 0, 5, 6, 1);
+        s.op = BlendOp::Intersect;
+        Layer o; o.kind = LayerKind::Object; o.name = "Ünï";
+        cv::Mat f(20, 30, CV_8U);
+        cv::randu(f, 0, 255);
+        o.masks[2] = o.masks[3] = makeMask(f);
+        o.stale = {3};
+        o.prompts[2].strokes = {{{{1, 2}, {3, 4}}, 8, false, true}};
+        o.prompts[2].box = {1, 2, 3, 4};
+        o.prompts[2].base = o.masks[2];
+        c.layers = {s, o};
+        c.versions = {{"v1", "now", c.layers}};
+        Project p, q; p.clips = {c}; p.activeClip = c.id;
+        const QString path = t.filePath("a.rotoforge");
+        QString err;
+        QVERIFY2(ProjectFile::save(p, path, &err), qPrintable(err));
+        QVERIFY2(ProjectFile::load(path, q, &err), qPrintable(err));
+        const Layer &s2 = q.clips[0].layers[0], &o2 = q.clips[0].layers[1];
+        QCOMPARE(s2.track[4], s.track[4]);
+        QCOMPARE(s2.op, s.op);
+        QCOMPARE(s2.spline.points[1], s.spline.points[1]);
+        QCOMPARE(o2.name, o.name);
+        QCOMPARE(o2.stale, o.stale);
+        QCOMPARE(o2.masks[2], o2.masks[3]);  // shared masks are stored once
+        QCOMPARE(cv::norm(o2.masks[2]->field, f, cv::NORM_INF), 0.0);
+        QCOMPARE(o2.prompts[2].strokes, o.prompts[2].strokes);
+        QCOMPARE(o2.prompts[2].base, o2.masks[2]);
+        QCOMPARE(q.clips[0].versions.size(), 1);
+        // Damaged files are refused, never half-loaded.
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        file.resize(file.size() - 40);
+        file.close();
+        QVERIFY(!ProjectFile::load(path, q, &err));
+    }
+    void crashRecovery() {
+        QTemporaryDir t;
+        Document d;
+        Project p; p.clips = {demoClip()};
+        d.reset(p, "/orig.rotoforge");
+        d.markModified();
+        QString crashed;
+        {
+            Recovery r(d, t.path());
+            r.saveNow();
+            r.waitForSave();
+            QCOMPARE(r.orphans().size(), 0);  // its own file is not an orphan
+            const auto f = QDir(t.path()).entryList({"*.rotoforge"});
+            QCOMPARE(f.size(), 1);
+            crashed = t.filePath("crashed.rotoforge");  // what a killed process leaves behind
+            QVERIFY(QFile::copy(t.filePath(f[0]), crashed));
+        }
+        QCOMPARE(QDir(t.path()).entryList({"*.rotoforge"}).size(), 1);  // clean exit tidied up
+        Recovery r(d, t.path());
+        QCOMPARE(r.orphans().size(), 1);
+        Project q;
+        QVERIFY(ProjectFile::load(r.orphans()[0].file, q, nullptr));
+        Recovery::discard(r.orphans()[0]);
+        QCOMPARE(r.orphans().size(), 0);
+    }
+};
+QTEST_MAIN(TestCore)
+#include "test_core.moc"
