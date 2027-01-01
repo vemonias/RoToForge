@@ -280,11 +280,14 @@ private slots:
         d.reset(p, "/orig.rotoforge");
         d.markModified();
         Recovery r(d, dir);
-        QVERIFY(QDir(dir).removeRecursively());  // as good as a full disk
+        const QStringList locks = QDir(dir).entryList({"*.lock"}, QDir::Files);
+        QCOMPARE(locks.size(), 1);
+        const QString target = dir + "/" + QFileInfo(locks[0]).completeBaseName() + ".rotoforge";
+        QVERIFY(QDir().mkdir(target));  // a folder in the way makes the save fail, as a full disk would
         r.saveNow();
         r.waitForSave();
         QVERIFY(!r.isCurrent());
-        QVERIFY(QDir().mkpath(dir));
+        QVERIFY(QDir().rmdir(target));
         r.saveNow();  // nothing was edited in between
         r.waitForSave();
         QVERIFY(r.isCurrent());
