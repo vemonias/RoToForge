@@ -383,7 +383,11 @@ private:
             st.recent[f.index] = std::move(r);
             // Only pointers are needed beyond the spatial window, and nothing beyond the pointer window.
             std::erase_if(st.recent, [&](auto& e) { return std::abs(e.first - f.index) >= m_maxPtr; });
-            result[group[k]] = logitsToField(cv::Mat(M, M, CV_32F, const_cast<float*>(dec[0].GetTensorData<float>()) + k * maskSize));
+            const cv::Mat logits(M, M, CV_32F, const_cast<float*>(dec[0].GetTensorData<float>()) + k * maskSize);
+            // How little the outline moves with the threshold, and how sure the network is that the object is there.
+            const int wide = cv::countNonZero(logits > -1), tight = cv::countNonZero(logits > 1);
+            objs[group[k]]->confidence = wide ? std::min(float(tight) / wide, 1 / (1 + std::exp(-dec[3].GetTensorData<float>()[k]))) : 1;
+            result[group[k]] = logitsToField(logits);
         }
     }
 

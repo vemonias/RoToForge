@@ -7,6 +7,7 @@
 #include <opencv2/imgproc.hpp>
 #include "mask/Shape.h"
 #include "project/ProjectFile.h"
+#include "mask/Check.h"
 #include "ui/Theme.h"
 
 namespace roto {
@@ -39,6 +40,8 @@ App::App(const QString& dataDir, QObject* parent)
     connect(&doc, &Document::activeClipChanged, this, [this] {
         pause();
         cancelTracking();
+        m_suspects.clear();
+        m_checkTimer.start();
         ++m_epoch;
         m_rendering.clear();
         m_shown = -1;
@@ -56,6 +59,8 @@ App::App(const QString& dataDir, QObject* parent)
         emit selectionChanged();
         emit frameChanged(m_frame);
         refresh();
+        const bool update = std::exchange(m_updateAfterScan, false);
+        if (auto* c = doc.clip(); c && (update || c->checkedVersion != c->media.version)) startScan(update);
     });
     connect(&doc, &Document::layersChanged, this, [this] {
         if (!m_selected.isEmpty() && !doc.layer(m_selected)) {
@@ -68,8 +73,13 @@ App::App(const QString& dataDir, QObject* parent)
             const int n = l->spline.points.size();
             selectedPoints.removeIf([n](int i) { return i >= n; });
         }
+        m_checkTimer.start();
         refresh();
     });
+    m_checkTimer.setSingleShot(true);
+    m_checkTimer.setInterval(300);
+    connect(&m_checkTimer, &QTimer::timeout, this, &App::startCheck);
+    connect(&doc, &Document::frameDataChanged, this, [this] { m_checkTimer.start(); });
     connect(&doc, &Document::frameDataChanged, this, [this](int f) { if (f < 0 || std::abs(f - m_frame) <= 1) refresh(); });
     connect(&doc, &Document::aboutToSwapLayers, this, [this] { cancelTracking(); m_correctionTimer.stop(); });
 
@@ -78,6 +88,7 @@ App::App(const QString& dataDir, QObject* parent)
     connect(&ai, &AiEngine::segmentFailed, this, [this](QString e) { emit message(e, true); });
     connect(&ai, &AiEngine::trackProgress, this, [this](quint64 id, int done, int total, double fps, double eta, int f) {
         if (id != m_trackId) return;
+        if (m_updating) return emit progress("Updating changed frames", m_updateDone + done, m_updateTotal, QString("Frame %1").arg(f));
         if (!m_trackIsCorrection) follow(f);
         emit progress(m_trackIsCorrection ? "Updating nearby frames" : "Tracking", done, total,
                       fps > 0 ? QString("%1 frames/s, %2 s left").arg(fps, 0, 'f', fps < 10 ? 1 : 0).arg(std::ceil(eta)) : QString("Preparing"));
@@ -87,6 +98,13 @@ App::App(const QString& dataDir, QObject* parent)
         m_trackId = 0;
         // It stops early once masks no longer change: the frames it did not visit are fine as they are.
         if (m_trackIsCorrection && e.isEmpty() && !cancelled) doc.setStale(m_trackRequest.clipId, m_trackRequest.layers[0].id, m_staleFirst, m_staleLast, false);
+        m_checkTimer.start();
+        if (m_updating && e.isEmpty() && !cancelled) {
+            m_updateDone += m_trackRequest.last - m_trackRequest.first;
+            if (!m_updates.isEmpty()) return startUpdate();
+        }
+        m_updates.clear();
+        m_updating = false;
         emit progress({}, 0, 0, {});
         if (!e.isEmpty()) emit message(e, true);
     });
@@ -155,6 +173,7 @@ App::App(const QString& dataDir, QObject* parent)
 
 App::~App() {
     ++m_epoch;
+    ++m_scan;
     m_pool.clear();
     tracker.stop();
     m_pool.waitForDone();
@@ -446,6 +465,7 @@ void App::editPrompts(const QString& text, const std::function<void(FramePrompts
     } else if (m_correction.layer != id || m_correction.frame != f || !m_correctionTimer.isActive()) {
         m_correction = {id, f, false, true, true, c->inFrame, c->outFrame};
     }
+    cancelOpinion();
     m_correctionTimer.stop();
     doc.edit(text, [&](Clip& k) {
         Layer& x = *k.layer(id);
@@ -539,6 +559,14 @@ void App::trackObjects(bool fwd, bool back) {
     emit progress("Tracking", 0, 1, "Preparing");
 }
 void App::cancelTracking() {
+    cancelOpinion();
+    if (std::exchange(m_scanning, false)) {
+        ++m_scan;
+        emit progress({}, 0, 0, {});
+        emit message("Stopped comparing frames. Right-click the clip and choose \"Check for a new render\" to start again.", false);
+    }
+    m_updates.clear();
+    m_updating = false;
     if (m_trackId) {
         ai.cancelTrack(m_trackId);
         m_trackId = 0;
@@ -575,11 +603,11 @@ QStringList App::modelRoots() const {
     if (const QString u = settings.value("modelFolder").toString(); !u.isEmpty()) r.prepend(u);
     return r;
 }
-void App::applyAiSettings() {
+AiOptions App::aiOptions(bool classic) const {
     AiOptions o;
     const auto models = findModels(modelRoots());
     const QString want = settings.value("model").toString();
-    if (want != "classic") {
+    if (!classic) {
         for (auto& m : models)
             if (m.dir == want) o.modelDir = m.dir;
         if (o.modelDir.isEmpty() && !models.isEmpty()) o.modelDir = models.first().dir;
@@ -589,8 +617,261 @@ void App::applyAiSettings() {
     o.cacheDir = settings.value("diskCache", true).toBool() ? settings.value("cacheDir").toString() : QString();
     o.memoryBudget = size_t(settings.value("aiCacheMB", 1024).toInt()) << 20;
     o.diskBudget = size_t(settings.value("diskCacheGB", 20).toInt()) << 30;
+    return o;
+}
+void App::applyAiSettings() {
     cancelTracking();
-    ai.setOptions(o);
+    m_second.reset();
+    ai.setOptions(aiOptions(settings.value("model").toString() == "classic"));
+}
+
+// ---- changed frames -----------------------------------------------------------------------------------------
+void App::replaceMedia(const QString& id, const MediaInfo& info) {
+    if (!doc.clip(id)) return;
+    doc.setActiveClip(id);
+    m_updateAfterScan = true;
+    doc.relink(id, info);  // the clip is loaded again, which starts the comparison
+}
+
+void App::startScan(bool update) {
+    auto* c = doc.clip();
+    if (!QFile::exists(c->media.path)) return;
+    QHash<QString, QMap<int, MaskPtr>> masks;
+    QSet<int> wanted;
+    bool unknown = false;
+    for (auto& l : c->layers) {
+        if (l.kind != LayerKind::Object) continue;
+        for (auto it = l.masks.begin(); it != l.masks.end(); ++it) {
+            if (it.value()->picture.isEmpty()) { unknown = true; continue; }
+            if (it.key() >= c->media.frameCount) continue;
+            masks[l.id][it.key()] = it.value();
+            wanted.insert(it.key());
+        }
+    }
+    if (unknown) emit message("Some masks come from an older version of the app, so changes to their frames cannot be found. Track them again if the picture changed.", false);
+    if (wanted.isEmpty()) return doc.pictureChecked(c->id, {});
+    QList<int> list = wanted.values();
+    std::sort(list.begin(), list.end());
+    m_scanning = true;
+    const quint64 run = ++m_scan;
+    emit progress("Comparing frames", 0, wanted.size(), {});
+    m_pool.start([this, masks, frames = list, media = c->media, id = c->id, run, update, hw = settings.value("hwDecode", true).toBool()] {
+        QHash<QString, QSet<int>> changed;
+        QSet<int> all;
+        QString error;
+        try {
+            CachedReader r(media, this->frames.cache(), hw);
+            for (int i = 0; i < frames.size(); ++i) {
+                if (run != m_scan) return;
+                const int f = frames[i];
+                const QByteArray now = pictureOf(r.get(f, AiEngine::decodeDiv(media)));
+                for (auto it = masks.begin(); it != masks.end(); ++it)
+                    if (const MaskPtr m = it->value(f); m && !samePicture(m->picture, now)) changed[it.key()].insert(f), all.insert(f);
+                if (i % 10 == 0) QMetaObject::invokeMethod(this, [this, run, i, n = frames.size()] { if (run == m_scan && m_scanning) emit progress("Comparing frames", i, n, {}); }, Qt::QueuedConnection);
+            }
+        } catch (const std::exception& e) {
+            error = QString::fromUtf8(e.what());
+        }
+        QMetaObject::invokeMethod(this, [this, changed, n = all.size(), id, run, update, error] {
+            if (run != m_scan || !m_scanning) return;
+            m_scanning = false;
+            emit progress({}, 0, 0, {});
+            if (!error.isEmpty()) return emit message("Could not compare the frames: " + error, true);
+            doc.pictureChecked(id, changed);
+            if (n && update) {
+                emit message(QString("%1 frame%2 changed. Updating only those.").arg(n).arg(n == 1 ? "" : "s"), false);
+                updateWaiting();
+            }
+            else if (n) emit message(QString("The clip's file has changed on %1 frame%2. Choose Track, Update waiting frames to track only those again.").arg(n).arg(n == 1 ? "" : "s"), false);
+            else if (update) emit message("No frame with a mask has changed", false);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void App::updateWaiting() {
+    if (!doc.clip()) return;
+    pause();
+    cancelTracking();
+    m_correctionTimer.stop();
+    m_correction = {};
+    QSet<QString> ids;
+    for (auto& l : doc.clip()->layers)
+        if (l.kind == LayerKind::Object && !l.locked && !l.stale.isEmpty()) ids << l.id;
+    if (ids.isEmpty()) return emit message("No frames are waiting for an update", false);
+    doc.edit("Update waiting frames", [&](Clip& k) { for (auto& id : ids) ++k.layer(id)->trackGeneration; });
+    const Clip* c = doc.clip();
+    int stuck = 0;
+    m_updateDone = m_updateTotal = 0;
+    for (auto& l : c->layers) {
+        if (!ids.contains(l.id)) continue;
+        QList<int> waiting = l.stale.values();
+        std::sort(waiting.begin(), waiting.end());
+        auto good = [&](int f) { return l.masks.contains(f) && !l.stale.contains(f); };
+        for (qsizetype i = 0, j; i < waiting.size(); i = j) {
+            for (j = i + 1; j < waiting.size() && waiting[j] == waiting[j - 1] + 1;) ++j;
+            const int a = waiting[i], b = waiting[j - 1];
+            if (b >= c->media.frameCount) continue;
+            TrackRequest r;
+            r.clipId = c->id;
+            r.media = c->media;
+            r.layers = {l};
+            r.first = a;
+            r.last = b;
+            // From a mask that is still right next to these frames, otherwise from the user's own selection among them.
+            if (good(a - 1)) r.start = r.first = a - 1;
+            else if (good(b + 1)) r.start = r.last = b + 1;
+            else if (const auto p = l.prompts.lowerBound(a); p != l.prompts.end() && p.key() <= b) r.start = p.key();
+            else { stuck += b - a + 1; continue; }
+            m_updateTotal += r.last - r.first;
+            m_updates << r;
+        }
+    }
+    if (stuck) emit message(QString("%1 waiting frames have nothing to start from. Click the object on one of them.").arg(stuck), false);
+    if (!m_updates.isEmpty()) startUpdate();
+}
+void App::startUpdate() {
+    const TrackRequest r = m_updates.takeFirst();
+    const Layer& l = r.layers[0];
+    if (l.stale.contains(r.start)) ai.segment(r.clipId, r.media, l, r.start);  // tracking itself does not report its first frame
+    m_updating = true;
+    m_trackIsCorrection = false;
+    m_followAt = -1;
+    m_trackRequest = r;
+    m_trackId = ai.track(r);
+    emit progress("Updating changed frames", m_updateDone, std::max(1, m_updateTotal), {});
+}
+
+// ---- mask check ----------------------------------------------------------------------------------------------
+const QMap<int, QString>& App::suspects(const QString& id) const {
+    static const QMap<int, QString> none;
+    const auto it = m_suspects.constFind(id);
+    return it == m_suspects.constEnd() ? none : *it;
+}
+void App::startCheck() {
+    if (m_trackId) return;  // starts again when tracking ends
+    if (m_checking) return m_checkTimer.start();
+    auto* c = doc.clip();
+    QVector<Layer> ls;
+    if (c)
+        for (auto& l : c->layers)
+            if (l.kind == LayerKind::Object && l.masks.size() > 1) ls << l;
+    m_checking = true;
+    m_pool.start([this, ls, disputed = m_disputed, id = c ? c->id : QString()] {
+        QHash<QString, QMap<int, QString>> found;
+        for (auto& l : ls) found[l.id] = checkMasks(l, disputed.value(l.id));
+        QMetaObject::invokeMethod(this, [this, found, id] {
+            m_checking = false;
+            if (!doc.clip() || doc.clip()->id != id || found == m_suspects) return;
+            m_suspects = found;
+            emit suspectsChanged();
+        }, Qt::QueuedConnection);
+    });
+}
+void App::stepSuspect(int dir) {
+    const Layer* l = selectedLayer();
+    if (!l || l->kind != LayerKind::Object) return emit message("Select an object first", false);
+    const auto& s = suspects(l->id);
+    int best = -1;
+    for (int f : s.keys())  // only the first frame of each run
+        if (!s.contains(f - 1) && (f - m_frame) * dir > 0 && (best < 0 || std::abs(f - m_frame) < std::abs(best - m_frame))) best = f;
+    if (best < 0) return emit message(s.isEmpty() ? "No suspicious frames found" : dir > 0 ? "No more frames to check after this one" : "No more frames to check before this one", false);
+    pause();
+    setFrame(best);
+    int end = best;
+    while (s.contains(end + 1)) ++end;
+    emit message(QString("Frame %1: %2").arg(end > best ? QString("%1 to %2").arg(best).arg(end) : QString::number(best), s[best]), false);
+}
+
+// ---- second opinion --------------------------------------------------------------------------------------------
+void App::secondOpinion() {
+    const Layer* l = selectedLayer();
+    auto* c = doc.clip();
+    if (!l || l->kind != LayerKind::Object || l->masks.size() < 2) return emit message("Select an object that has been tracked first", false);
+    const bool sam = ai.backendName().startsWith("Classic");  // the one that is not in use
+    const AiOptions o = aiOptions(!sam);
+    if (sam && o.modelDir.isEmpty()) return emit message("A second opinion needs a SAM 2 model beside the classic engine. See Preferences.", true);
+    pause();
+    cancelTracking();
+    if (!m_second) {
+        m_second = std::make_unique<AiEngine>(frames.cache());
+        m_second->setHardwareDecode(settings.value("hwDecode", true).toBool());
+        m_second->setOptions(o);
+        connect(m_second.get(), &AiEngine::modelChanged, this, [this](QString, QString, QString e) {
+            if (e.isEmpty()) return;
+            cancelOpinion();
+            emit message(e, true);
+        });
+        connect(m_second.get(), &AiEngine::maskReady, this, [this](QString, QString id, int f, MaskPtr other) {
+            const Layer* l = doc.layer(id);
+            if (!m_opinion || !l || !l->masks.contains(f)) return;
+            const MaskPtr mine = l->masks[f];
+            if (masksDisagree(mine->field, other->field)) m_disputed[id][f] = mine;
+            else m_disputed[id].remove(f);
+            m_otherMask = other;
+            m_otherFrame = f;
+            emit progress("Getting a second opinion", std::min(++m_opinionDone, m_opinionTotal), m_opinionTotal, QString("Frame %1").arg(f));
+        });
+        connect(m_second.get(), &AiEngine::trackFinished, this, [this](quint64 id, QString e, bool) {
+            if (id != m_opinion) return;
+            m_opinion = 0;
+            if (e.isEmpty() && !m_opinions.isEmpty()) return startOpinion();
+            m_opinions.clear();
+            emit progress({}, 0, 0, {});
+            if (!e.isEmpty()) return emit message(e, true);
+            int n = 0;
+            for (auto& m : std::as_const(m_disputed)) n += m.size();
+            emit message(n ? QString("The engines disagree on %1 frame%2. Press N to go through them.").arg(n).arg(n == 1 ? "" : "s") : QString("Both engines agree on every frame"), false);
+            m_checkTimer.start();
+        });
+    }
+    m_disputed.clear();
+    m_opinionDone = m_opinionTotal = m_ownSeeds = 0;
+    m_otherFrame = -1;
+    TrackRequest r;
+    r.clipId = c->id;
+    r.media = c->media;
+    r.layers = {*l};
+    const QList<int> have = l->masks.keys();
+    if (sam && !l->prompts.isEmpty()) {  // follows the object by itself, from the same selection
+        r.start = l->prompts.firstKey();
+        r.first = std::min(r.start, have.first());
+        r.last = std::max(r.start, have.last());
+        m_opinionTotal = r.last - r.first;
+        m_opinions << r;
+    } else {
+        // The classic engine drifts on long runs, so it starts afresh from the mask in question every few
+        // frames. What it then tests is whether the masks follow the motion in the picture.
+        r.layers[0].prompts.clear();
+        r.backward = false;
+        for (qsizetype i = 0; i + 1 < have.size();) {
+            qsizetype j = i;
+            while (j + 1 < have.size() && have[j + 1] == have[j] + 1 && j - i < 5) ++j;
+            if (j == i) { ++i; continue; }
+            r.start = r.first = have[i];
+            r.last = have[j];
+            m_opinionTotal += r.last - r.first;
+            m_opinions << r;
+            i = j;
+        }
+    }
+    if (m_opinions.isEmpty()) return;
+    emit progress("Getting a second opinion", 0, m_opinionTotal, "Preparing");
+    startOpinion();
+}
+void App::startOpinion() {
+    TrackRequest r = m_opinions.takeFirst();
+    Layer& l = r.layers[0];
+    // Starting from a mask it just disagreed with would pass that mistake on to the good frames after it.
+    // It goes on from its own mask instead, but only once in a row, in case it is the one that went wrong.
+    if (m_otherFrame == r.start && m_disputed.value(l.id).contains(r.start) && ++m_ownSeeds <= 1) l.masks[r.start] = m_otherMask;
+    else m_ownSeeds = 0;
+    m_opinion = m_second->track(r);
+}
+void App::cancelOpinion() {
+    if (!m_opinion) return;
+    m_second->cancelTrack(std::exchange(m_opinion, 0));
+    m_opinions.clear();
+    emit progress({}, 0, 0, {});
 }
 
 // ---- splines and layers -----------------------------------------------------------------------------------

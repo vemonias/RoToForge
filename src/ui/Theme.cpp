@@ -40,6 +40,7 @@ static const QHash<QString, QString>& paths() {  // 24x24, stroked
         {"key", "<path d='M12 5l7 7-7 7-7-7z'/>"}, {"gear", "<circle cx='12' cy='12' r='3'/><path d='M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3'/>"},
         {"chevron", "<path d='M8 5l8 7-8 7'/>"}, {"chevrondown", "<path d='M5 8l7 8 7-8'/>"}, {"onion", "<circle cx='9' cy='12' r='6'/><circle cx='15' cy='12' r='6'/>"},
         {"sound", "<path d='M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 010 6M18.500 6.500a8 8 0 010 11'/>"},
+        {"check", "<path d='M12 4l9 16H3zM12 10v4M12 17v.1'/>"},
         {"wand", "<path d='M4 20L15 9M17 3v4M15 5h4M20 10v3M18.500 11.500h3M9 3v3M7.500 4.500h3'/>"},
     };
     return p;

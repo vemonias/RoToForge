@@ -163,7 +163,8 @@ bool ProjectFile::save(const Project& p, const QString& path, QString* error) {
             {"id", c.id}, {"name", c.name}, {"in", c.inFrame}, {"out", c.outFrame}, {"layers", layersJson(c.layers, blobs)}, {"versions", versions},
             {"media", QJsonObject{{"path", m.path}, {"relative", dir.relativeFilePath(m.path)}, {"sequence", m.isSequence}, {"w", m.width}, {"h", m.height},
                                   {"frames", m.frameCount}, {"fpsNum", m.fpsNum}, {"fpsDen", m.fpsDen}, {"bits", m.bitDepth}, {"alpha", m.hasAlpha},
-                                  {"audio", m.hasAudio}, {"float", m.isFloat}, {"codec", m.codec}, {"rotation", m.rotation}}}});
+                                  {"audio", m.hasAudio}, {"float", m.isFloat}, {"codec", m.codec}, {"rotation", m.rotation},
+                                  {"checked", c.checkedVersion}}}});
     }
     const QByteArray json = QJsonDocument(QJsonObject{{"clips", clips}, {"active", p.activeClip}}).toJson(QJsonDocument::Compact);
     QSaveFile f(path);
@@ -183,6 +184,7 @@ bool ProjectFile::save(const Project& p, const QString& path, QString* error) {
         }
         s << m->png;
     }
+    for (auto& m : blobs.list) s << m->confidence << m->picture;  // older versions of the app stop reading before this
     if (s.status() != QDataStream::Ok || !f.commit()) {
         if (error) *error = f.errorString();
         return false;
@@ -205,14 +207,19 @@ bool ProjectFile::load(const QString& path, Project& out, QString* error) {
     const QJsonDocument doc = QJsonDocument::fromJson(qUncompress(z));
     if (s.status() != QDataStream::Ok || !doc.isObject()) return fail("The project file is damaged");
     Blobs blobs;
+    std::vector<MaskField> masks;
     for (quint32 i = 0; i < count; ++i) {
         QByteArray png;
         s >> png;
         if (s.status() != QDataStream::Ok) return fail("The project file is incomplete");
         cv::Mat m = png.isEmpty() ? cv::Mat() : cv::imdecode(cv::Mat(1, int(png.size()), CV_8U, png.data()), cv::IMREAD_GRAYSCALE);
         if (m.empty()) return fail("A mask in the project file is damaged");
-        blobs.list.push_back(std::make_shared<const MaskField>(MaskField{m, png}));
+        masks.push_back(MaskField{m, png, 1, {}});
     }
+    if (!f.atEnd())  // absent in older projects
+        for (auto& m : masks) s >> m.confidence >> m.picture;
+    if (s.status() != QDataStream::Ok) return fail("The project file is incomplete");
+    for (auto& m : masks) blobs.list.push_back(std::make_shared<const MaskField>(std::move(m)));
     Project p;
     const QDir dir = QFileInfo(path).absoluteDir();
     for (const QJsonValue v : doc["clips"].toArray()) {
@@ -239,6 +246,7 @@ bool ProjectFile::load(const QString& path, Project& out, QString* error) {
         m.codec = o["codec"].toString();
         m.rotation = o["rotation"].toInt() & 3;  // projects from before this was read keep their sideways masks
         if (m.width <= 0 || m.height <= 0 || m.frameCount <= 0) return fail("The project file is damaged");
+        c.checkedVersion = o["checked"].toString(m.version);
         c.inFrame = std::clamp(v["in"].toInt(), 0, m.frameCount - 1);
         c.outFrame = std::clamp(v["out"].toInt(), c.inFrame, m.frameCount - 1);
         c.layers = layersFrom(v["layers"].toArray(), blobs);

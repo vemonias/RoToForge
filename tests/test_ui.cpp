@@ -46,6 +46,27 @@ class TestUi : public QObject {
         return iou(m, f);
     }
 
+    // The same footage rendered again, with the disc higher up in four frames or in all of them.
+    static cv::Mat raised(int f) {
+        cv::Mat m = frame(f), out;
+        cv::warpAffine(m, out, cv::Matx23d(1, 0, 0, 0, 1, -14), m.size(), cv::INTER_LINEAR, cv::BORDER_REFLECT);
+        return out;
+    }
+    static cv::Mat partlyRaised(int f) { return f >= 10 && f <= 13 ? raised(f) : frame(f); }
+    double iouRaised(const cv::Mat& field, int f) {
+        cv::Mat t, big;
+        cv::warpAffine(truth(f), t, cv::Matx23d(1, 0, 0, 0, 1, -14), {W, H});
+        cv::resize(field, big, {W, H});
+        return testclip::iou(big, t);
+    }
+    void trackDisc() {
+        click(centre(0));
+        QTRY_VERIFY(layer() && layer()->masks.contains(0));
+        act("track")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(layer()->masks.size(), N, 30000);
+        QTRY_VERIFY(!app->aiTracking());
+    }
+
 private slots:
     void initTestCase() {
         if (!Viewer::openGlWorks() && qEnvironmentVariableIsSet("ROTO_REQUIRE_GL")) {
@@ -143,6 +164,114 @@ private slots:
         act("track")->trigger();
         QVERIFY(!app->aiTracking());
         QCOMPARE(layer()->trackGeneration, generation);
+    }
+    void suspiciousFramesAreMarked() {
+        trackDisc();
+        QTest::qWait(600);  // the check runs shortly after tracking
+        QCOMPARE(app->suspects(layer()->id).keys(), QList<int>());
+        cv::Mat wrong = cv::Mat::zeros(layer()->masks[12]->field.size(), CV_8U);
+        wrong(cv::Rect(0, 0, wrong.cols / 2, wrong.rows)) = 255;
+        app->doc.applyBackground(app->doc.clip()->id, layer()->id, 12, [&](Layer& l) { l.masks[12] = makeMask(wrong); });
+        QTRY_COMPARE(app->suspects(layer()->id).keys(), QList<int>{12});
+        app->setFrame(3);
+        QTest::keyClick(win.get(), Qt::Key_N);
+        QCOMPARE(app->frame(), 12);
+        QTest::keyClick(win.get(), Qt::Key_N);  // nothing further on
+        QCOMPARE(app->frame(), 12);
+        app->setFrame(20);
+        QTest::keyClick(win.get(), Qt::Key_N, Qt::ShiftModifier);
+        QCOMPARE(app->frame(), 12);
+    }
+    void newRenderUpdatesOnlyChangedFrames() {
+        trackDisc();
+        const auto before = layer()->masks;
+        const QString id = app->doc.clip()->id;
+        app->replaceMedia(id, VideoReader(write(dir.filePath("v2.mov"), "qtrle", N, 8, partlyRaised), false).info());
+        QVERIFY(app->comparing());
+        QTRY_VERIFY_WITH_TIMEOUT(!app->comparing() && !app->aiTracking() && layer()->stale.isEmpty(), 30000);
+        for (int f = 0; f < N; ++f) {
+            if (f < 10 || f > 13) QCOMPARE(layer()->masks[f], before[f]);
+            else QVERIFY2(layer()->masks[f] != before[f] && iouRaised(layer()->masks[f]->field, f) > 0.85, qPrintable(QString("%1: %2").arg(f).arg(iouRaised(layer()->masks[f]->field, f))));
+        }
+        app->doc.undo().undo();
+        QCOMPARE(layer()->masks[11], before[11]);
+        QCOMPARE(layer()->stale, (QSet<int>{10, 11, 12, 13}));  // still waiting
+        act("updateWaiting")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(!app->aiTracking() && layer()->stale.isEmpty(), 30000);
+
+        // Every frame differs: it starts again from the user's own click.
+        const auto second = layer()->masks;
+        app->replaceMedia(id, VideoReader(write(dir.filePath("v3.mov"), "qtrle", N, 8, raised), false).info());
+        QTRY_VERIFY_WITH_TIMEOUT(!app->comparing() && !app->aiTracking() && layer()->stale.isEmpty(), 30000);
+        for (int f = 0; f < N; ++f) {
+            QCOMPARE(layer()->masks[f] == second[f], f >= 10 && f <= 13);  // those were raised already
+            QVERIFY(iouRaised(layer()->masks[f]->field, f) > 0.85);
+        }
+    }
+    void overwrittenFileIsNoticedOnOpen() {
+        const QString mov = write(dir.filePath("render.mov"), "qtrle"), p = dir.filePath("render.rotoforge");
+        win->importFiles({mov});
+        QTRY_COMPARE(app->shownFrame(), 0);
+        trackDisc();
+        QString e;
+        QVERIFY2(app->saveProject(p, &e), qPrintable(e));
+        app->newProject();
+        write(mov, "qtrle", N, 8, partlyRaised);
+        QFile f(mov);  // a later time, even on disks that store whole seconds
+        QVERIFY(f.open(QIODevice::ReadWrite) && f.setFileTime(QDateTime::currentDateTime().addSecs(5), QFileDevice::FileModificationTime));
+        f.close();
+        QVERIFY2(app->openProject(p, &e), qPrintable(e));
+        app->cancelTracking();  // stopping the comparison must not lose the news
+        QVERIFY(app->saveProject(p, &e) && app->openProject(p, &e));
+        QTRY_VERIFY(!app->comparing());
+        app->select(app->doc.clip()->layers[0].id);
+        QCOMPARE(layer()->stale, (QSet<int>{10, 11, 12, 13}));  // marked, but not touched until asked
+        QVERIFY(!app->aiTracking());
+        QVERIFY(app->saveProject(p, &e) && app->openProject(p, &e));
+        QVERIFY(!app->comparing());  // once is enough
+        QCOMPARE(app->doc.clip()->layers[0].stale.size(), 4);
+    }
+    void secondOpinionFindsDisagreement_data() {
+        QTest::addColumn<bool>("sam");
+        QTest::newRow("classic asks sam2") << false;
+        QTest::newRow("sam2 asks classic") << true;
+    }
+    void secondOpinionFindsDisagreement() {
+        QFETCH(bool, sam);
+        const QString model = qEnvironmentVariable("ROTO_TEST_MODEL");
+        QSignalSpy said(app.get(), &App::message);
+        if (model.isEmpty()) {
+            if (sam || !findModels(app->modelRoots()).isEmpty()) QSKIP("No SAM 2 model; set ROTO_TEST_MODEL");
+            trackDisc();
+            said.clear();
+            act("secondOpinion")->trigger();
+            QVERIFY(said.size() == 1 && said[0][1].toBool() && !app->comparing());  // explains what is missing
+            return;
+        }
+        app->settings.setValue("modelFolder", QFileInfo(model).path());
+        app->settings.setValue("model", sam ? model : "classic");
+        app->applyAiSettings();
+        QTRY_VERIFY_WITH_TIMEOUT(app->ai.backendName().startsWith("SAM") == sam, 60000);
+        app->doc.setClipRange(0, 9);
+        click(centre(0));
+        QTRY_VERIFY_WITH_TIMEOUT(layer() && layer()->masks.contains(0), 30000);
+        act("track")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(layer()->masks.size() == 10 && !app->aiTracking(), 60000);
+        // Frames 4 to 6 lose half of the disc.
+        app->doc.applyBackground(app->doc.clip()->id, layer()->id, -1, [&](Layer& l) {
+            for (int f = 4; f <= 6; ++f) {
+                cv::Mat m = l.masks[f]->field.clone();
+                m.rowRange(0, int(m.rows * centre(f).y() / H)) = 0;
+                l.masks[f] = makeMask(m);
+            }
+        });
+        said.clear();
+        act("secondOpinion")->trigger();
+        QVERIFY(app->comparing());
+        QTRY_VERIFY_WITH_TIMEOUT(!app->comparing(), 60000);
+        QTRY_VERIFY(app->suspects(layer()->id).value(5).contains("second engine"));
+        QVERIFY(!app->suspects(layer()->id).contains(2));
+        QVERIFY(!app->suspects(layer()->id).contains(8) && !app->suspects(layer()->id).contains(9));  // good again
     }
     void splineEditing() {
         QTest::mouseClick(win->findChildren<QPushButton*>("modeButton").last(), Qt::LeftButton);

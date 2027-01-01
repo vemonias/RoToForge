@@ -17,6 +17,7 @@ struct AiFrame {
     QSize fullSize;
     int frameCount = 0;
     cv::Mat rgba;
+    QByteArray picture;  // pictureOf() the frame
     std::shared_ptr<std::vector<float>> input;  // model tensor, filled by prepare()
 };
 
@@ -25,6 +26,7 @@ struct ObjectState {
     virtual ~ObjectState() = default;
     struct Conditioned { size_t promptHash; MaskPtr mask; };
     QMap<int, Conditioned> conditioned;
+    float confidence = 1;  // of the mask track() returned last
 };
 
 struct AiOptions {

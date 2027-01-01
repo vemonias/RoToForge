@@ -76,7 +76,14 @@ void MediaPanel::menu(const QPoint& p) {
             if (std::abs(f - std::round(f)) > 0.001 && std::abs(ntsc - std::round(ntsc)) < 0.01) m_app.doc.setSequenceFps(id, int(std::round(ntsc)) * 1000, 1001);
             else m_app.doc.setSequenceFps(id, int(std::round(f * 1000)), 1000);
         });
-    m.addAction("Relink media...", this, [this, id, c] {
+    m.addAction("Check for a new render", this, [this, c] {
+        try {
+            m_app.replaceMedia(c->id, VideoReader(c->media, false).info());
+        } catch (const std::exception& e) {
+            QMessageBox::warning(this, "Check for a new render", e.what());
+        }
+    });
+    m.addAction("Relink or replace media...", this, [this, id, c] {
         const QString f = QFileDialog::getOpenFileName(this, "Relink " + c->name);
         if (f.isEmpty()) return;
         try {
@@ -86,7 +93,7 @@ void MediaPanel::menu(const QPoint& p) {
                 info = VideoReader(info, false).info();
             }
             if (info.size() != c->media.size()) throw std::runtime_error("The new file has different dimensions, so existing masks would not fit.");
-            m_app.doc.relink(id, info);
+            m_app.replaceMedia(id, info);
         } catch (const std::exception& e) {
             QMessageBox::warning(this, "Relink", e.what());
         }
@@ -460,6 +467,7 @@ Inspector::Inspector(App& a, QWidget* p) : QScrollArea(p), m_app(a) {
 
     connect(&a, &App::selectionChanged, this, &Inspector::sync);
     connect(&a, &App::modeChanged, this, &Inspector::syncMode);
+    connect(&a, &App::suspectsChanged, this, &Inspector::sync);
     connect(&a, &App::frameChanged, this, &Inspector::sync);
     connect(&a, &App::viewChanged, this, [this] { m_brush->setValue(m_app.brushRadius); });
     connect(&a.doc, &Document::layersChanged, this, &Inspector::sync);
@@ -501,7 +509,9 @@ void Inspector::sync() {
         for (int f : l->masks.keys()) done += f >= m_app.doc.clip()->inFrame && f <= m_app.doc.clip()->outFrame;
         m_objectInfo->setText(l->prompts.isEmpty() ? "Click what you want to keep. Hold Alt to click what should be left out."
                                                    : QString("Selected on %1 frame%2").arg(l->prompts.size()).arg(l->prompts.size() == 1 ? "" : "s"));
-        m_trackInfo->setText(QString("%1 of %2 frames have a mask%3").arg(done).arg(total).arg(l->stale.isEmpty() ? "" : QString(", %1 awaiting an update").arg(l->stale.size())));
+        const auto check = m_app.suspects(l->id).size();
+        m_trackInfo->setText(QString("%1 of %2 frames have a mask%3%4").arg(done).arg(total).arg(l->stale.isEmpty() ? "" : QString(", %1 awaiting an update").arg(l->stale.size()),
+                                                                                                 check ? QString(", %1 to check").arg(check) : ""));
     } else {
         m_trackInfo->setText(l->track.isEmpty() ? QString() : QString("Tracked from frame %1 to %2").arg(l->track.firstKey()).arg(l->track.lastKey()));
     }

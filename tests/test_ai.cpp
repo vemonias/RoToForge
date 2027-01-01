@@ -93,6 +93,8 @@ private slots:
         for (int f = r.first; f <= r.last; ++f) {
             QVERIFY(c.masks.contains(f));
             const double v = iou(upscaled(c.masks[f]), truth(f));
+            QVERIFY(!c.masks[f]->picture.isEmpty());
+            QVERIFY2(c.masks[f]->confidence > 0.75f, qPrintable(QString::number(c.masks[f]->confidence)));
             worst = std::min(worst, v);
             sum += v;
         }

@@ -223,6 +223,12 @@ void MainWindow::buildActions() {
     track->addAction(action("trackBackward", "Track backward", "trackback", QKeySequence("Shift+T"), [motion] { motion(-1, false); }));
     track->addAction(action("trackNext", "Track one frame forward", "", QKeySequence("Alt+Right"), [motion] { motion(1, true); }));
     track->addAction(action("trackPrev", "Track one frame backward", "", QKeySequence("Alt+Left"), [motion] { motion(-1, true); }));
+    track->addSeparator();
+    track->addAction(action("nextSuspect", "Next frame to check", "check", QKeySequence("N"), [&a] { a.stepSuspect(1); }));
+    track->addAction(action("prevSuspect", "Previous frame to check", "", QKeySequence("Shift+N"), [&a] { a.stepSuspect(-1); }));
+    track->addAction(action("secondOpinion", "Get a second opinion", "", {}, [&a] { a.secondOpinion(); }));
+    track->addAction(action("updateWaiting", "Update waiting frames", "", QKeySequence("Ctrl+Shift+T"), [&a] { a.updateWaiting(); }));
+    track->addSeparator();
     track->addAction(action("stop", "Stop tracking or cancel", "stop", QKeySequence("Esc"), [this] {
         if (m_viewer->penActive() || !m_app.selectedPoints.isEmpty()) m_viewer->cancelTool();
         else m_app.cancelTracking();
@@ -330,7 +336,7 @@ void MainWindow::buildToolbars() {
     t->addActions({m_actions["next"], m_actions["nextKey"], m_actions["last"]});
     connect(&m_app, &App::playStateChanged, this, [this](bool on) { m_play->setIcon(theme::icon(on ? "pause" : "play")); });
     t->addSeparator();
-    t->addActions({m_actions["trackBackward"], m_actions["track"], m_actions["trackForward"], m_actions["stop"]});
+    t->addActions({m_actions["trackBackward"], m_actions["track"], m_actions["trackForward"], m_actions["stop"], m_actions["nextSuspect"]});
     t->addSeparator();
     t->addAction(m_actions["setKey"]);
     t->addAction(m_actions["onion"]);
