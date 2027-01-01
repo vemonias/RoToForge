@@ -1,1 +1,141 @@
-# experimental-rotoscope-program
+# RotoForge
+
+A desktop rotoscoping application with two workflows over one set of masks:
+
+- **Simple** (AI Magic Mask): click an object, and it is segmented and tracked through the clip.
+- **Advanced**: Bezier splines, keyframes, mask operations, groups, and planar, point and shape tracking.
+
+Switching between them (Tab) never changes your work. AI objects and splines live in the same layer list and combine with each other, and an AI mask can be converted to splines.
+
+## Build
+
+Needs a C++20 compiler, CMake 3.24+, Qt 6.4+, FFmpeg 6+ and OpenCV 4.6+ or 5. CMake downloads ONNX Runtime.
+
+**Ubuntu 24.04**
+
+```bash
+sudo apt install build-essential cmake ninja-build pkg-config qt6-base-dev qt6-svg-dev libopencv-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev qt6-multimedia-dev
+```
+```bash
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
+```
+```bash
+./build/rotoforge
+```
+
+**macOS**
+
+```bash
+brew install ninja pkgconf qt ffmpeg@7 opencv
+```
+```bash
+PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig" cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
+```
+
+**Windows**: needs Visual Studio 2022, Qt (MSVC build), OpenCV 4, and a shared FFmpeg 7 with pkg-config files. The `windows` job in `.github/workflows/build.yml` lists every step.
+
+ONNX Runtime comes in several builds. Choose with `-DROTO_ORT_FLAVOR=`:
+
+| Flavor | Runs the AI on |
+|---|---|
+| `cpu` (default) | CPU; also CoreML on macOS |
+| `cuda` | NVIDIA through CUDA or TensorRT |
+| `directml` | Any DirectX 12 GPU on Windows (NVIDIA, AMD, Intel) |
+
+For AMD on Linux, point `-DONNXRUNTIME_ROOT=` at a MIGraphX build of ONNX Runtime.
+
+## Install the AI model
+
+SAM 2.1 does the object recognition. Export it once; Python is not needed afterwards.
+
+```bash
+pip install -r tools/requirements.txt
+```
+```bash
+python tools/export_sam2.py --size tiny
+```
+
+If Hugging Face is blocked on your network, download Meta's own checkpoint (`https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt`) and add `--checkpoint sam2.1_hiera_tiny.pt`. The small configuration file still comes from huggingface.co.
+
+This writes `models/sam2.1-tiny/` and checks the exported network against the original. Sizes are `tiny`, `small`, `base-plus` and `large`. `--resolution 512` makes a faster, less detailed model; **use it if you have no GPU**. The app looks in `models` next to the program, in the folder it is started from, in its data folder, and in the folder set in Preferences.
+
+Without a model, the app uses a built-in "classic" engine: colour segmentation plus optical flow. It is fast and handles distinct objects, but it does not know what an object is, so expect more corrections.
+
+## Use
+
+1. Drop a video or image sequence on the window.
+2. Click the object. Alt+click removes an area. Brush, box and paint tools give more control.
+3. Press **T** to track both ways. You can keep editing while it runs.
+4. Go to any frame that looks wrong and correct it. Nearby frames update outwards from the correction and stop once the result no longer changes.
+5. Export with **Ctrl+E**.
+
+| Key | | Key | |
+|---|---|---|---|
+| Space | Play or pause | T, Ctrl+T, Shift+T | Track both ways, forward, backward |
+| Left, Right | Step one frame (Shift: 10) | Alt+Left, Alt+Right | Track one frame |
+| , and . | Previous, next keyframe | K, Shift+K | Set, remove keyframe |
+| I, Shift+O | In point, out point | Shift+1 to Shift+6 | View mode |
+| [ and ] | Brush size | X | Keep or remove |
+| Q B R P G | Simple: click, brush, box, paint, pan | V P R E W U G | Advanced: select, pen, rectangle, ellipse, transform, tracker, pan |
+
+**M** turns sound on or off. All shortcuts, tool keys included, can be changed in Preferences. Ctrl+click on an edge adds a point. Return ends an open spline. To soften only part of an edge, select points and set **Point feather** in the Inspector.
+
+## How it works
+
+C++20 and Qt 6, so there is one native process and no Python at run time.
+
+| Folder | Role |
+|---|---|
+| `src/media` | FFmpeg decoding (hardware when available), frame cache and read-ahead, encoding |
+| `src/ai` | AI engine thread, and the backends behind one interface: `Sam2` (ONNX Runtime) and `Classic` |
+| `src/track` | Planar, point and optical-flow shape tracking |
+| `src/mask` | Spline geometry, and rendering layers to a matte |
+| `src/project` | Document with undo, project files, autosave and recovery |
+| `src/export` | Export pipeline |
+| `src/ui` | `App` (controller), OpenGL viewer, timeline, panels |
+
+- Decoding, AI, motion tracking, matte rendering and export each have their own threads. The UI thread only draws.
+- The SAM 2 image encoder is the expensive step. Its output is cached in memory and on disk, so corrections and repeated tracks reuse it.
+- Mattes are cached by a hash of what produced them, so an edit recomputes only the frames it affects.
+- To add another model, implement `SegmentationBackend` in `src/ai/Backend.h`.
+
+## Test
+
+```bash
+ctest --test-dir build --output-on-failure
+```
+
+The UI tests need a display with OpenGL; `xvfb-run` works. `cmake --build build --target bench` builds a benchmark: `bench clip.mp4 <x> <y>`.
+
+## Measured performance
+
+On a 4-core cloud CPU with **no GPU**; OpenGL was software-rendered too. 1080p H.264 unless noted.
+
+| | |
+|---|---|
+| Playback with mask overlay | 25 of 25 frames/s |
+| Longest UI pause while tracking | 54 ms |
+| Decode | about 110 frames/s |
+| Classic engine tracking | 10 frames/s |
+| SAM 2.1 tiny, 512 | 2.5 frames/s (IoU 0.984 on the synthetic test clip, 320 x 192) |
+| SAM 2.1 small, 512 | 2.5 frames/s (IoU 0.991) |
+| SAM 2.1 large, 512 | 0.7 frames/s (IoU 0.949) |
+| SAM 2.1 tiny, 1024 | 0.3 to 0.4 frames/s (IoU 0.995 on the same clip) |
+| Export ProRes 4444 with alpha, H.264 | 8 and 20 frames/s |
+
+## Status
+
+Every push is built and tested on Linux, Windows and macOS (`.github/workflows/build.yml`). Those machines have no real GPU or sound card.
+
+Not tested yet, for lack of the hardware:
+
+- AI on a GPU: CUDA, TensorRT, DirectML, CoreML and MIGraphX.
+- Video decoding and encoding on a GPU. If the GPU rejects a clip, the app continues on the CPU.
+- The speed of mattes rendered with OpenCL (Preferences, Performance; off by default). The result matches the CPU's on a software OpenCL device.
+- Sound on Windows and macOS. On Linux it stayed within about 30 ms of the picture on a virtual sound device.
+
+Known limits:
+
+- OpenCL covers AI object mattes and blurs. Spline shapes, point feather and growing or shrinking an edge run on the CPU.
+- Several objects are tracked as one batch only with models exported by the current `tools/export_sam2.py`. Export older ones again. On a CPU this is barely faster.
+- SAM 2.1 base-plus can select too little from a single click plus a removal click; on the test clip its first selection scored 0.83. A box or a second click fixed it (0.97 to 0.99).
