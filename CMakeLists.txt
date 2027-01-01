@@ -51,7 +51,7 @@ file(GLOB UI_SRC CONFIGURE_DEPENDS src/ui/*.cpp src/ui/*.h)
 add_library(roto_ui STATIC ${UI_SRC})
 qt_add_resources(roto_ui icons PREFIX / BASE src/ui FILES src/ui/icons/check.svg src/ui/icons/down.svg)
 target_link_libraries(roto_ui PUBLIC roto_core Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Svg Qt6::Multimedia Qt6::Network)
-set(ROTO_UPDATE_REPO "vemonias/experimental-rotoscope-program" CACHE STRING "GitHub repository whose published releases the app updates itself from")
+set(ROTO_UPDATE_REPO "vemonias/RoToForge" CACHE STRING "GitHub repository whose published releases the app updates itself from")
 target_compile_definitions(roto_ui PRIVATE ROTO_UPDATE_REPO="${ROTO_UPDATE_REPO}")
 
 qt_add_executable(rotoforge src/app/main.cpp)
