@@ -18,6 +18,9 @@
 #include "mask/Render.h"
 
 namespace roto {
+#ifdef ROTO_DIRECTML
+void useSoftwareDirectML(Ort::SessionOptions& o);  // SoftwareGpu.cpp
+#endif
 namespace {
 
 constexpr float kFieldPerLogit = 12.f;  // logit 0 is the boundary (128); +-10 saturates
@@ -53,10 +56,17 @@ Ort::SessionOptions makeOptions(const QString& provider, const QString& cacheDir
         c.cudnn_conv_algo_search = OrtCudnnConvAlgoSearchHeuristic;
         c.do_copy_in_default_stream = 1;
         o.AppendExecutionProvider_CUDA(c);
-    } else if (provider == "DirectML") {
+    } else if (provider.startsWith("DirectML")) {
         o.DisableMemPattern();  // DirectML requires both of these
         o.SetExecutionMode(ORT_SEQUENTIAL);
-        o.AppendExecutionProvider("DML", {{"device_id", "0"}});
+#ifdef ROTO_DIRECTML
+        if (provider == "DirectML (software)") {  // for tests; never offered to the user
+            useSoftwareDirectML(o);
+            return o;
+        }
+#endif
+        // By preference, not by number: on a laptop with two GPUs the first one is usually the slow one.
+        o.AppendExecutionProvider("DML", {{"performance_preference", "high_performance"}, {"device_filter", "gpu"}});
     } else if (provider == "MIGraphX") {
         OrtMIGraphXProviderOptions m{};
         o.AppendExecutionProvider_MIGraphX(m);
@@ -192,9 +202,15 @@ public:
         for (const QString& p : tryOrder) {
             try {
                 load(makeOptions(p, o.cacheDir));
+                if (p != "CPU") {  // a GPU may accept the model and still fail to run it, for lack of memory for example
+                    const std::vector<float> blank(size_t(3) * S * S);
+                    std::vector<Ort::Value> in;
+                    in.push_back(tensor(blank.data(), blank.size(), {1, 3, S, S}));
+                    nEnc.run(in);
+                }
                 m_device = p;
                 return;
-            } catch (const Ort::Exception& e) {
+            } catch (const std::exception& e) {
                 err = e.what();
                 for (Net* n : {&nEnc, &nDec, &nAtt, &nMem, &nPrompt}) *n = Net{};
             }

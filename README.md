@@ -58,7 +58,7 @@ ONNX Runtime comes in several builds. Choose with `-DROTO_ORT_FLAVOR=`:
 |---|---|
 | `cpu` (default) | CPU; also CoreML on macOS |
 | `cuda` | NVIDIA through CUDA or TensorRT |
-| `directml` | Any DirectX 12 GPU on Windows (NVIDIA, AMD, Intel) |
+| `directml` | Any DirectX 12 GPU on Windows (NVIDIA, AMD, Intel). The Windows installer uses this one; the Linux installer is `cpu` |
 
 For AMD on Linux, point `-DONNXRUNTIME_ROOT=` at a MIGraphX build of ONNX Runtime.
 
@@ -164,7 +164,7 @@ Every push is built and tested on Linux, Windows and macOS (`.github/workflows/b
 
 Not tested yet, for lack of the hardware:
 
-- AI on a GPU: CUDA, TensorRT, DirectML, CoreML and MIGraphX.
+- AI on a GPU: CUDA, TensorRT, DirectML, CoreML and MIGraphX. The build runs SAM 2 through DirectML, but on a software GPU.
 - Video decoding and encoding on a GPU. If the GPU rejects a clip, the app continues on the CPU.
 - The speed of mattes rendered with OpenCL (Preferences, Performance; off by default). The result matches the CPU's on a software OpenCL device.
 - Sound on Windows and macOS. On Linux it stayed within about 30 ms of the picture on a virtual sound device.

@@ -20,6 +20,7 @@ class TestAi : public QObject {
     QTemporaryDir t;
     MediaInfo media;
     QString model;
+    QString provider = qEnvironmentVariable("ROTO_TEST_PROVIDER", "Auto");  // what SAM 2 must run on
     Layer object(int frame) {
         Layer l;
         l.kind = LayerKind::Object;
@@ -66,10 +67,12 @@ private slots:
         FrameCache cache(256 << 20);
         AiEngine e(cache);
         AiOptions o;
+        o.provider = provider;
         if (sam) o.modelDir = model, o.cacheDir = t.filePath("cache");
         QSignalSpy loaded(&e, &AiEngine::modelChanged);
         e.setOptions(o);
         QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty() && (loaded.last()[0].toString().startsWith("SAM") == sam), 60000);
+        if (sam && provider != "Auto") QCOMPARE(e.device(), provider);
         Collected c;
         collect(e, c);
         Layer l = object(12);
@@ -107,6 +110,7 @@ private slots:
         if (any.isEmpty()) QSKIP("No model folder");
         AiOptions o;
         o.modelDir = any;
+        o.provider = provider;
         auto b = createBackend(o);
         VideoReader rd(media);
         auto load = [&](int f) { AiFrame a; a.index = f; a.source = media.path; a.fullSize = media.size(); a.frameCount = N; a.rgba = rd.read(f); return a; };
@@ -151,6 +155,7 @@ private slots:
         if (any.isEmpty()) QSKIP("No model folder");
         AiOptions o;
         o.modelDir = any;
+        o.provider = provider;
         o.cacheDir = t.filePath("cache2");
         auto b = createBackend(o);
         VideoReader rd(media);
