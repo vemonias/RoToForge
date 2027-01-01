@@ -39,6 +39,7 @@ public:
     void beginGesture(const QString& text);
     void gesture(const EditFn& fn);
     void endGesture();
+    void cancelGesture();  // ends it without an undo step, for a click that moved nothing
     bool inGesture() const { return m_gesture; }
 
     bool applyMask(const QString& clip, const QString& layer, int frame, const MaskPtr& mask, quint64 promptsHash, int generation);

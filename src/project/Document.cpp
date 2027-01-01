@@ -162,6 +162,11 @@ void Document::endGesture() {
     markModified();
 }
 
+void Document::cancelGesture() {
+    m_gesture = false;
+    m_gestureBefore.clear();
+}
+
 // Swapping, rather than storing both sides, means redo also restores results that arrived after
 // the edit. Masks tracked from unchanged prompts are kept, so undoing an unrelated edit never
 // throws away tracking work that finished in the meantime.

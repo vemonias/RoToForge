@@ -171,8 +171,14 @@ void MotionTracker::run(MotionRequest r) {
         const QTransform startOwn = layer.ownTrackAt(r.start);
         const QTransform outer0 = outerInverse(r.start).inverted();
         const double area = std::max(1, cv::countNonZero(region));
-        auto detect = [&](const cv::Mat& g, const cv::Mat& rgn) {
+        // Shapes are usually drawn along the object's outline, where the matching window would also
+        // see background that moves differently. Keep clear of it as far as the shape's size allows.
+        const int margin = int(std::min(10.0, std::sqrt(area) * 0.12));
+        auto detect = [&](const cv::Mat& g, const cv::Mat& whole) {
             std::vector<cv::Point2f> v;
+            cv::Mat rgn;
+            cv::erode(whole, rgn, cv::getStructuringElement(cv::MORPH_ELLIPSE, {2 * margin + 1, 2 * margin + 1}), {-1, -1}, 1, cv::BORDER_CONSTANT, 255);
+            if (cv::countNonZero(rgn) < area / 5) rgn = whole;  // thin shapes have no interior
             cv::goodFeaturesToTrack(g, v, 600, 0.003, std::max(3.0, std::sqrt(area) / 40), rgn, 5);
             return v;
         };

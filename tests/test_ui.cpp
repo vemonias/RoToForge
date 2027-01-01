@@ -1,1 +1,247 @@
-int main(){}
+// Drives the real main window with mouse and keyboard events.
+#include <QDockWidget>
+#include <QPushButton>
+#include <QSignalSpy>
+#include "TestClip.h"
+#include "project/ProjectFile.h"
+#include "ui/MainWindow.h"
+#include "ui/Theme.h"
+#include "ui/Timeline.h"
+#include "ui/Viewer.h"
+using namespace roto;
+using namespace testclip;
+
+class TestUi : public QObject {
+    Q_OBJECT
+    QTemporaryDir dir;
+    std::unique_ptr<App> app;
+    std::unique_ptr<MainWindow> win;
+    Viewer* v = nullptr;
+    QString clip;
+
+    QPoint at(QPointF image) const { return v->toWidget(image).toPoint(); }
+    void click(QPointF p, Qt::KeyboardModifiers m = {}) { QTest::mouseClick(v, Qt::LeftButton, m, at(p)); }
+    void drag(QPointF a, QPointF b, Qt::KeyboardModifiers m = {}) {
+        QTest::mousePress(v, Qt::LeftButton, m, at(a));
+        for (int i = 1; i <= 8; ++i) QTest::mouseMove(v, at(a + (b - a) * i / 8.0));
+        QTest::mouseRelease(v, Qt::LeftButton, m, at(b));
+    }
+    QAction* act(const char* id) { return win->findChild<QAction*>(id); }
+    const Layer* layer() { return app->selectedLayer(); }
+    double iou(const cv::Mat& field, int f) {
+        cv::Mat a = field > 127, b = truth(f) > 127;
+        return double(cv::countNonZero(a & b)) / std::max(1, cv::countNonZero(a | b));
+    }
+
+    double iouAlpha(const cv::Mat& alpha, int f) {
+        cv::Mat m;
+        alpha.convertTo(m, CV_8U, 255);
+        return iou(m, f);
+    }
+
+private slots:
+    void initTestCase() {
+        theme::apply(*qApp);
+        clip = write(dir.filePath("clip.mov"), "qtrle");
+    }
+    void init() {
+        QDir(dir.filePath("data")).removeRecursively();
+        QDir().mkpath(dir.filePath("data"));
+        {
+            QSettings s(dir.filePath("data/settings.ini"), QSettings::IniFormat);
+        }
+        app = std::make_unique<App>(dir.filePath("data"));
+        app->settings.setValue("model", "classic");
+        app->applyAiSettings();
+        win = std::make_unique<MainWindow>(*app);
+        v = win->viewer();
+        win->resize(1400, 900);
+        win->show();
+        QVERIFY(QTest::qWaitForWindowExposed(win.get()));
+        QApplication::setActiveWindow(win.get());  // test displays have no window manager to do it
+        win->importFiles({clip});
+        QVERIFY(app->doc.clip());
+        QTRY_COMPARE(app->shownFrame(), 0);
+        v->fit();
+    }
+    void cleanup() {
+        app->cancelTracking();
+        app->doc.setSaved(app->doc.path());
+        win.reset();
+        app.reset();
+    }
+
+    void simpleWorkflow() {
+        QVERIFY(app->mode() == Mode::Simple && app->tool() == Tool::Click);
+        click(centre(0));
+        QTRY_VERIFY(layer() && layer()->masks.contains(0));
+        QVERIFY2(iou(layer()->masks[0]->field, 0) > 0.95, qPrintable(QString::number(iou(layer()->masks[0]->field, 0))));
+        act("track")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(layer()->masks.size(), N, 30000);
+        for (int f = 0; f < N; ++f) QVERIFY(iou(layer()->masks[f]->field, f) > 0.93);
+
+        // A second subject has its own mask.
+        QTRY_VERIFY(!app->aiTracking());
+        app->pause();
+        app->setFrame(0);
+        QTRY_COMPARE(app->shownFrame(), 0);
+        act("newObject")->trigger();
+        click({280, 160});
+        QTRY_VERIFY(layer()->masks.contains(0));
+        int objects = 0;
+        for (auto& l : app->doc.clip()->layers) objects += l.kind == LayerKind::Object;
+        QCOMPARE(objects, 2);
+        QCOMPARE(app->doc.clip()->layers[0].masks.size(), N);
+    }
+    void correctionUpdatesNeighbours() {
+        click(centre(0));
+        QTRY_VERIFY(layer() && layer()->masks.contains(0));
+        act("track")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(layer()->masks.size(), N, 30000);
+        QTRY_VERIFY(!app->aiTracking());
+        app->setFrame(10);
+        QTRY_COMPARE(app->shownFrame(), 10);
+        const auto before = layer()->masks;
+        app->setTool(Tool::Paint);
+        app->brushRadius = 8;
+        // Erase the right edge of the disc by hand; neighbours have to follow.
+        const QPointF c = centre(10);
+        drag(c + QPointF(R - 6, -14), c + QPointF(R - 6, 14), Qt::AltModifier);
+        QTRY_VERIFY(layer()->masks[10] != before[10]);
+        QTRY_VERIFY_WITH_TIMEOUT(layer()->stale.isEmpty() && !app->aiTracking() && layer()->masks[11] != before[11] && layer()->masks[9] != before[9], 30000);
+        QCOMPARE(layer()->masks.size(), N);
+    }
+    void splineEditing() {
+        QTest::mouseClick(win->findChildren<QPushButton*>("modeButton").last(), Qt::LeftButton);
+        QCOMPARE(app->mode(), Mode::Advanced);
+        app->setTool(Tool::Pen);
+        for (QPointF p : {QPointF(100, 50), QPointF(200, 50), QPointF(200, 140), QPointF(100, 140)}) click(p);
+        QVERIFY(v->penActive());
+        click({100, 50});  // closes
+        QVERIFY(!v->penActive());
+        QVERIFY(layer() && layer()->kind == LayerKind::Spline && layer()->spline.closed);
+        QCOMPARE(layer()->spline.points.size(), 4);
+
+        // Move one point at a later frame: two keyframes, and the middle interpolates.
+        app->setFrame(10);
+        QTRY_COMPARE(app->shownFrame(), 10);
+        app->setTool(Tool::Select);
+        click({100, 50});
+        drag({100, 50}, {60, 30});
+        auto pts = layer()->spline.at(5);
+        QVERIFY(std::abs(pts[0].p.x() - 80) < 1.5 && std::abs(pts[0].p.y() - 40) < 1.5);
+        QVERIFY(std::abs(pts[2].p.x() - 200) < 0.5);
+
+        // Ctrl+click an edge inserts a point; Delete removes the selected one.
+        act("undo")->trigger();
+        pts = layer()->spline.at(10);
+        QVERIFY(std::abs(pts[0].p.x() - 100) < 1);
+        act("redo")->trigger();
+        QVERIFY(std::abs(layer()->spline.at(10)[0].p.x() - 60) < 1.5);
+        click({200, 95}, Qt::ControlModifier);
+        QCOMPARE(layer()->spline.points.size(), 5);
+        act("delete")->trigger();
+        QCOMPARE(layer()->spline.points.size(), 4);
+
+        // Switching modes keeps everything.
+        act("mode")->trigger();
+        QCOMPARE(app->mode(), Mode::Simple);
+        act("mode")->trigger();
+        QCOMPARE(app->doc.clip()->layers.size(), 1);
+        QCOMPARE(app->doc.clip()->layers[0].spline.points.size(), 4);
+    }
+    void penCurvesAndShapes() {
+        app->setMode(Mode::Advanced);
+        app->setTool(Tool::Ellipse);
+        drag(centre(0) - QPointF(R, R), centre(0) + QPointF(R, R));
+        QVERIFY(layer());
+        QVERIFY(iouAlpha(MaskRenderer::renderLayer(app->doc.clip()->layers, *layer(), 0, {W, H}, 1, {}), 0) > 0.95);
+        app->setTool(Tool::Pen);
+        drag({200, 60}, {220, 60});
+        drag({260, 120}, {260, 140});
+        QTest::keyClick(win.get(), Qt::Key_Return);
+        QVERIFY(!v->penActive());
+        QVERIFY(!layer()->spline.closed);
+        QCOMPARE(layer()->spline.points.size(), 2);
+    }
+    void planarTrackFollows() {
+        app->setMode(Mode::Advanced);
+        app->setTool(Tool::Ellipse);
+        drag(centre(0) - QPointF(R, R), centre(0) + QPointF(R, R));
+        act("trackForward")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(layer()->track.lastKey() == N - 1, 20000);
+        QTRY_VERIFY(!app->tracker.isRunning());
+        const double o = iouAlpha(MaskRenderer::renderLayer(app->doc.clip()->layers, *layer(), N - 1, {W, H}, 1, {}), N - 1);
+        QVERIFY2(o > 0.93, qPrintable(QString::number(o)));
+    }
+    void playbackAndTimeline() {
+        act("play")->trigger();
+        QVERIFY(app->playing());
+        QTRY_VERIFY(app->shownFrame() > 5);
+        act("play")->trigger();
+        QVERIFY(!app->playing());
+        act("last")->trigger();
+        QCOMPARE(app->frame(), N - 1);
+        act("first")->trigger();
+        QCOMPARE(app->frame(), 0);
+    }
+    void saveReopenAndExport() {
+        click(centre(0));
+        QTRY_VERIFY(layer() && layer()->masks.contains(0));
+        act("track")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(layer()->masks.size(), N, 30000);
+        QString e;
+        const QString p = dir.filePath("p.rotoforge");
+        QVERIFY2(app->saveProject(p, &e), qPrintable(e));
+        QVERIFY(!app->doc.isModified());
+        app->newProject();
+        QVERIFY(!app->doc.clip());
+        QVERIFY2(app->openProject(p, &e), qPrintable(e));
+        QCOMPARE(app->doc.clip()->layers[0].masks.size(), N);
+
+        ExportSettings s;
+        s.path = dir.filePath("out.mov");
+        s.formatId = "prores4444";
+        s.first = 0;
+        s.last = N - 1;
+        QSignalSpy done(&app->exporter, &Exporter::finished);
+        app->exporter.start(*app->doc.clip(), s, false);
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 30000);
+        QVERIFY2(done[0][0].toBool(), qPrintable(done[0][1].toString()));
+        VideoReader r(s.path, false);
+        QCOMPARE(r.info().frameCount, N);
+        QVERIFY(r.info().hasAlpha);
+    }
+    void toolKeysAndWorkspace() {
+        QTest::keyClick(win.get(), Qt::Key_B);
+        QCOMPARE(app->tool(), Tool::Brush);
+        QTest::keyClick(win.get(), Qt::Key_X);
+        QVERIFY(app->negative);
+        QTest::keyClick(win.get(), Qt::Key_X);
+        auto* d = win->findChild<QDockWidget*>("Timeline");
+        d->hide();
+        act("reset")->trigger();
+        QVERIFY(d->isVisible());
+        // No two commands share a shortcut, in either mode.
+        for (Mode m : {Mode::Simple, Mode::Advanced}) {
+            app->setMode(m);
+            QHash<QString, QString> used;
+            for (auto* a : win->findChildren<QAction*>()) {
+                const QString k = a->shortcut().toString();
+                if (k.isEmpty()) continue;
+                QVERIFY2(!used.contains(k), qPrintable(k + ": " + used.value(k) + " / " + a->text()));
+                used[k] = a->text();
+            }
+        }
+    }
+};
+int main(int argc, char** argv) {
+    QSurfaceFormat f;
+    f.setVersion(3, 3);
+    f.setProfile(QSurfaceFormat::CoreProfile);
+    QSurfaceFormat::setDefaultFormat(f);
+    QApplication app(argc, argv);
+    TestUi t;
+    return QTest::qExec(&t, argc, argv);
+}
+#include "test_ui.moc"
