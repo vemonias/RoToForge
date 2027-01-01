@@ -14,6 +14,7 @@ Timeline::Timeline(App& a, QWidget* p) : QWidget(p), m_app(a) {
         update();
     });
     connect(&a, &App::selectionChanged, this, qOverload<>(&Timeline::update));
+    connect(&a, &App::suspectsChanged, this, qOverload<>(&Timeline::update));
     connect(&a.doc, &Document::layersChanged, this, qOverload<>(&Timeline::update));
     connect(&a.doc, &Document::frameDataChanged, this, qOverload<>(&Timeline::update));
     connect(&a.doc, &Document::clipsChanged, this, qOverload<>(&Timeline::update));
@@ -95,6 +96,8 @@ void Timeline::paintEvent(QPaintEvent*) {
             for (int f = f0; f <= f1; f += stepF)
                 if (l.track.contains(f)) p.fillRect(QRectF(xOf(f), bar.bottom() - 3, cell + 0.5, 3), QColor(0xf0, 0xc8, 0x3a));
         }
+        for (int f : m_app.suspects(l.id).keys())
+            if (f >= f0 && f <= f1) p.fillRect(QRectF(xOf(f), y + 2, std::max(2.0, cell - 1), 4), theme::bad);
         QSet<int> keys = l.spline.keyFrames();
         for (int f : l.prompts.keys()) keys.insert(f);
         p.setRenderHint(QPainter::Antialiasing);

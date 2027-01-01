@@ -66,7 +66,7 @@ Without a model, the app uses a built-in "classic" engine: colour segmentation p
 1. Drop a video or image sequence on the window.
 2. Click the object. Alt+click removes an area. Brush, box and paint tools give more control.
 3. Press **T** to track both ways. You can keep editing while it runs.
-4. Go to any frame that looks wrong and correct it. Nearby frames update outwards from the correction and stop once the result no longer changes.
+4. Press **N** to jump to the next frame the app finds suspicious (red marks in the timeline), or go to any frame that looks wrong, and correct it. Nearby frames update outwards from the correction and stop once the result no longer changes.
 5. Export with **Ctrl+E**.
 
 | Key | | Key | |
@@ -77,8 +77,20 @@ Without a model, the app uses a built-in "classic" engine: colour segmentation p
 | I, Shift+O | In point, out point | Shift+1 to Shift+6 | View mode |
 | [ and ] | Brush size | X | Keep or remove |
 | Q B R P G | Simple: click, brush, box, paint, pan | V P R E W U G | Advanced: select, pen, rectangle, ellipse, transform, tracker, pan |
+| N, Shift+N | Next, previous frame to check | Ctrl+Shift+T | Update waiting frames |
 
 **M** turns sound on or off. All shortcuts, tool keys included, can be changed in Preferences. Ctrl+click on an edge adds a point. Return ends an open spline. To soften only part of an edge, select points and set **Point feather** in the Inspector.
+
+### Finding mistakes
+
+- **Mask check** runs by itself after tracking. It marks frames where the mask flickers, changes size or place suddenly, disappears inside the picture, or where SAM 2 is unsure. It is a hint, not a verdict: a mask can be wrong in ways it does not see.
+- **Track, Get a second opinion** compares the selected object with the other engine: SAM 2 masks with the classic engine, or classic masks with SAM 2 if you have a model. It also marks frames where the classic engine is the one that is wrong, for example when something passes in front of the object. These marks are not saved with the project.
+
+### When the footage changes
+
+Right-click a clip and choose **Check for a new render** if the file was overwritten, or **Relink or replace media** for another file of the same size. The app compares every frame that has a mask with the picture that mask was made from, and tracks only the changed ones again. Undo brings the old masks back. A project whose file changed while it was closed marks those frames when you open it; **Track, Update waiting frames** then tracks them.
+
+Masks made before this feature existed hold no picture to compare. Heavily compressed renders (above about CRF 28 in H.264) can make unchanged frames look changed, and a change too faint or small to show in a 40 x 40 copy of the frame is missed.
 
 ## How it works
 

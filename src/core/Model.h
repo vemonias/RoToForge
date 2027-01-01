@@ -24,9 +24,13 @@ namespace roto {
 struct MaskField {
     cv::Mat field;
     mutable QByteArray png;  // lazily encoded, reused by every save (written by one saver at a time)
+    float confidence = 1;    // 0..1, how sure the model was; 1 when it cannot tell
+    QByteArray picture;      // pictureOf() the frame it was made from; empty in older projects
 };
 using MaskPtr = std::shared_ptr<const MaskField>;
-inline MaskPtr makeMask(cv::Mat m) { return std::make_shared<const MaskField>(MaskField{std::move(m), {}}); }
+inline MaskPtr makeMask(cv::Mat m, float confidence = 1, QByteArray picture = {}) {
+    return std::make_shared<const MaskField>(MaskField{std::move(m), {}, confidence, std::move(picture)});
+}
 
 enum class LayerKind { Group, Object, Spline };
 enum class BlendOp { Add, Subtract, Intersect, Difference };
@@ -104,7 +108,7 @@ struct Layer {
     // Object layers
     QMap<int, FramePrompts> prompts;
     QMap<int, MaskPtr> masks;
-    QSet<int> stale;  // has a mask, but a later correction may change it
+    QSet<int> stale;  // has a mask that waits for an update: after a correction, or because the picture changed
     int trackGeneration = 0;
     double refineRadius = 6;     // px; 0 turns image-guided refinement off
     double refineDetail = 0.5;   // 0..1
@@ -151,6 +155,7 @@ struct Clip {
     QVector<Layer> layers;  // bottom to top
     QVector<Version> versions;
     int inFrame = 0, outFrame = 0;  // inclusive work range
+    QString checkedVersion;         // MediaInfo::version the masks were last compared with
 
     int indexOf(const QString& id) const { return indexOf(layers, id); }
     Layer* layer(const QString& id);

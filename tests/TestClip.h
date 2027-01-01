@@ -40,7 +40,7 @@ inline cv::Mat frame(int f) {
     cv::cvtColor(out, rgba, cv::COLOR_RGB2RGBA);
     return rgba;
 }
-inline QString write(const QString& path, const QString& format, int n = N, int bits = 8) {
+inline QString write(const QString& path, const QString& format, int n = N, int bits = 8, cv::Mat (*picture)(int) = frame) {
     roto::WriterConfig c;
     c.path = path;
     c.formatId = format;
@@ -52,7 +52,7 @@ inline QString write(const QString& path, const QString& format, int n = N, int 
     c.quality = 95;
     roto::VideoWriter w(c);
     for (int i = 0; i < n; ++i) {
-        cv::Mat m = frame(i);
+        cv::Mat m = picture(i);
         if (format == "exr") {  // float formats store linear light
             m.convertTo(m, CV_32F, 1 / 255.0);
             for (float* p = m.ptr<float>(); p < m.ptr<float>() + m.total() * 4; ++p)

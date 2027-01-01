@@ -82,6 +82,7 @@ QString Document::addClip(const MediaInfo& info) {
     c.name = QFileInfo(info.path).fileName();
     c.media = info;
     c.outFrame = info.frameCount - 1;
+    c.checkedVersion = info.version;
     m_project.clips.push_back(c);
     markModified();
     emit clipsChanged();
@@ -214,6 +215,16 @@ void Document::setStale(const QString& clipId, const QString& layerId, int first
     else
         for (int f : l->masks.keys())
             if (f >= first && f <= last && !l->prompts.contains(f)) l->stale.insert(f);
+    if (clipId == m_project.activeClip) emit frameDataChanged(-1);
+}
+
+void Document::pictureChecked(const QString& clipId, const QHash<QString, QSet<int>>& changed) {
+    Clip* c = mutableClip(clipId);
+    if (!c) return;
+    c->checkedVersion = c->media.version;
+    for (auto it = changed.begin(); it != changed.end(); ++it)
+        if (Layer* l = c->layer(it.key())) l->stale.unite(it.value());
+    markModified();
     if (clipId == m_project.activeClip) emit frameDataChanged(-1);
 }
 

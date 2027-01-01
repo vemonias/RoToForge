@@ -1,6 +1,7 @@
 #include <QtTest>
 #include "ai/Backend.h"
 #include <opencv2/imgproc.hpp>
+#include "mask/Check.h"
 #include "mask/Render.h"
 #include "media/VideoReader.h"
 #include "mask/Shape.h"
@@ -216,7 +217,8 @@ private slots:
         Layer o; o.kind = LayerKind::Object; o.name = "Ünï";
         cv::Mat f(20, 30, CV_8U);
         cv::randu(f, 0, 255);
-        o.masks[2] = o.masks[3] = makeMask(f);
+        o.masks[2] = o.masks[3] = makeMask(f, 0.5f, "pic");
+        c.checkedVersion = "v7";
         o.stale = {3};
         o.prompts[2].strokes = {{{{1, 2}, {3, 4}}, 8, false, true}};
         o.prompts[2].box = {1, 2, 3, 4};
@@ -236,6 +238,9 @@ private slots:
         QCOMPARE(o2.stale, o.stale);
         QCOMPARE(o2.masks[2], o2.masks[3]);  // shared masks are stored once
         QCOMPARE(cv::norm(o2.masks[2]->field, f, cv::NORM_INF), 0.0);
+        QCOMPARE(o2.masks[2]->confidence, 0.5f);
+        QCOMPARE(o2.masks[2]->picture, QByteArray("pic"));
+        QCOMPARE(q.clips[0].checkedVersion, QString("v7"));
         QCOMPARE(o2.prompts[2].strokes, o.prompts[2].strokes);
         QCOMPARE(o2.prompts[2].base, o2.masks[2]);
         QCOMPARE(q.clips[0].versions.size(), 1);
@@ -246,6 +251,36 @@ private slots:
         file.resize(file.size() - 40);
         file.close();
         QVERIFY(!ProjectFile::load(path, q, &err));
+    }
+    void suspiciousMasksAreFound() {
+        auto disc = [](double x, double y, double r, float confidence = 1) {
+            cv::Mat m = cv::Mat::zeros(180, 320, CV_8U);
+            if (r > 0) cv::circle(m, cv::Point2d(x, y), cvRound(r), 255, -1);
+            return makeMask(m, confidence);
+        };
+        Layer l;
+        l.kind = LayerKind::Object;
+        l.prompts[0].points = {{{60, 90}, true}};
+        for (int f = 0; f < 30; ++f) l.masks[f] = disc(60 + 5 * f, 90, 25 + 0.5 * f);
+        QCOMPARE(checkMasks(l).keys(), QList<int>());  // steady motion and growth are fine
+        auto with = [&](std::function<void(Layer&)> change) { Layer x = l; change(x); return checkMasks(x).keys(); };
+        QCOMPARE(with([&](Layer& x) { x.masks[12] = disc(120, 90, 50); }), QList<int>{12});   // one bad frame, and not the good one after it
+        QCOMPARE(with([&](Layer& x) { for (int f = 12; f < 30; ++f) x.masks[f] = disc(60 + 5 * f, 90, 60); }), QList<int>{12});
+        QCOMPARE(with([&](Layer& x) { for (int f = 12; f < 30; ++f) x.masks[f] = disc(5 * f - 10, 40, 25 + 0.5 * f); }), QList<int>{12});
+        QCOMPARE(with([&](Layer& x) { for (int f = 12; f < 30; ++f) x.masks[f] = disc(0, 0, -1); }), QList<int>{12});   // vanishes in mid-picture
+        QCOMPARE(with([&](Layer& x) { x.masks[20] = disc(160, 90, 35, 0.4f); }), QList<int>{20});
+        QCOMPARE(with([&](Layer& x) { x.masks[12] = disc(120, 90, 50, 0.4f); x.prompts[12].points = {{{120, 90}, true}}; }).contains(12), false);  // the user knows best
+        // Tracked backward from the last frame, the wrong side of a jump is the earlier one.
+        QCOMPARE(with([&](Layer& x) { x.prompts.clear(); x.prompts[29].points = {{{200, 90}, true}}; for (int f = 0; f < 12; ++f) x.masks[f] = disc(60 + 5 * f, 90, 60); }), QList<int>{11});
+        // Leaving the picture is not a mistake.
+        Layer out;
+        for (int f = 0; f < 30; ++f) out.masks[f] = disc(200 + 8 * f, 90, 25);
+        QCOMPARE(checkMasks(out).keys(), QList<int>());
+        // A dispute ends once the mask it was about is replaced.
+        QCOMPARE(checkMasks(l, {{7, l.masks[7]}}).keys(), QList<int>{7});
+        QCOMPARE(checkMasks(l, {{7, l.masks[8]}}).keys(), QList<int>());
+        QVERIFY(!masksDisagree(l.masks[7]->field, l.masks[7]->field));
+        QVERIFY(masksDisagree(l.masks[7]->field, disc(95, 40, 28)->field));
     }
     void crashRecovery() {
         QTemporaryDir t;

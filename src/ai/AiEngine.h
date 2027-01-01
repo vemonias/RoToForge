@@ -32,6 +32,7 @@ public:
     explicit AiEngine(FrameCache& cache);
     ~AiEngine() override;
 
+    static int decodeDiv(const MediaInfo& m);  // the size at which it reads frames
     void setOptions(const AiOptions& o);  // (re)loads the model in the background
     void setHardwareDecode(bool on) { m_hw = on; }
     void segment(const QString& clipId, const MediaInfo& media, const Layer& layer, int frame);
@@ -82,6 +83,8 @@ private:
     std::unique_ptr<SegmentationBackend> m_backend;
     std::map<QString, std::unique_ptr<ObjectState>> m_states;
     std::unique_ptr<CachedReader> m_reader;
+    QString m_picturesOf;             // cacheKey() of the clip below
+    QHash<int, QByteArray> m_pictures;  // by frame
     std::thread m_thread;
 };
 }  // namespace roto

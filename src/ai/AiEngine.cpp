@@ -1,6 +1,7 @@
 #include "ai/AiEngine.h"
 #include <future>
 #include <opencv2/imgproc.hpp>
+#include "mask/Check.h"
 
 namespace roto {
 
@@ -76,19 +77,24 @@ CachedReader& AiEngine::reader(const MediaInfo& mi) {
     if (!m_reader || m_reader->info().cacheKey() != mi.cacheKey()) m_reader = std::make_unique<CachedReader>(mi, m_frames, m_hw);
     return *m_reader;
 }
+int AiEngine::decodeDiv(const MediaInfo& mi) {
+    // The network sees about 1024 px, so decoding 4K frames at full size would be wasted work.
+    int div = 1;
+    while (std::max(mi.width, mi.height) / (div * 2) >= 1024) div *= 2;
+    return div;
+}
 AiFrame AiEngine::load(const MediaInfo& mi, int frame, int dir) {
     AiFrame f;
     f.index = frame;
     f.source = mi.cacheKey();
     f.fullSize = mi.size();
     f.frameCount = mi.frameCount;
-    if (m_backend->needsPixels(f)) {
-        // The network sees about 1024 px, so decoding 4K frames at full size would be wasted work.
-        int div = 1;
-        while (std::max(mi.width, mi.height) / (div * 2) >= 1024) div *= 2;
-        f.rgba = reader(mi).get(frame, div, dir);
-        m_backend->prepare(f);
-    }
+    if (std::exchange(m_picturesOf, f.source) != f.source) m_pictures.clear();
+    const bool needed = m_backend->needsPixels(f);
+    if (needed || !m_pictures.contains(frame)) f.rgba = reader(mi).get(frame, decodeDiv(mi), dir);
+    if (!m_pictures.contains(frame)) m_pictures[frame] = pictureOf(f.rgba);
+    f.picture = m_pictures[frame];
+    if (needed) m_backend->prepare(f);
     return f;
 }
 ObjectState& AiEngine::state(const QString& id) {
@@ -109,8 +115,8 @@ void AiEngine::condition(const MediaInfo& mi, const Layer& l) {
         const size_t h = qHashMulti(0, it.value().hash(), mi.cacheKey());
         auto c = s.conditioned.find(it.key());
         if (c != s.conditioned.end() && c->promptHash == h) continue;
-        const cv::Mat field = m_backend->segment(load(mi, it.key(), 1), s, it.value());
-        s.conditioned[it.key()] = {h, makeMask(field)};
+        const AiFrame f = load(mi, it.key(), 1);
+        s.conditioned[it.key()] = {h, makeMask(m_backend->segment(f, s, it.value()), 1, f.picture)};
     }
 }
 
@@ -130,8 +136,8 @@ void AiEngine::doSegment(const SegJob& j) {
         const size_t h = qHashMulti(0, p.hash(), j.media.cacheKey());
         auto c = s.conditioned.find(j.frame);
         if (c == s.conditioned.end() || c->promptHash != h) {
-            const cv::Mat field = m_backend->segment(load(j.media, j.frame, 1), s, p);
-            s.conditioned[j.frame] = {h, makeMask(field)};
+            const AiFrame f = load(j.media, j.frame, 1);
+            s.conditioned[j.frame] = {h, makeMask(m_backend->segment(f, s, p), 1, f.picture)};
             m_ms = t.nsecsElapsed() / 1e6;
         }
         emit maskReady(j.clip, j.layer.id, j.frame, s.conditioned[j.frame].mask, j.layer.promptsHash(), j.layer.trackGeneration, true);
@@ -223,7 +229,7 @@ bool AiEngine::step(Run& r) {
                 o.same = nearlyEqual(fields[i], old->field) ? o.same + 1 : 0;
                 if (o.same >= 4) o.active = false;
             }
-            emit maskReady(q.clipId, l.id, f, makeMask(fields[i]), l.promptsHash(), l.trackGeneration, false);
+            emit maskReady(q.clipId, l.id, f, makeMask(fields[i], states[i]->confidence, frame.picture), l.promptsHash(), l.trackGeneration, false);
         }
         m_ms = t.nsecsElapsed() / 1e6;
         m_cacheBytes = m_backend->cacheBytes();
