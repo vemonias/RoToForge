@@ -23,7 +23,16 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
 ./build/rotoforge
 ```
 
-**Windows and macOS**: get Qt, FFmpeg, OpenCV and pkg-config from vcpkg or Homebrew and use the same CMake commands. The code has branches for both systems, but **they have not been built or tested yet**.
+**macOS**
+
+```bash
+brew install ninja pkgconf qt ffmpeg@7 opencv@4
+```
+```bash
+PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig" cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix opencv@4)" && cmake --build build
+```
+
+**Windows**: needs Visual Studio 2022, Qt (MSVC build), OpenCV 4, and a shared FFmpeg 7 with pkg-config files. The `windows` job in `.github/workflows/build.yml` lists every step.
 
 ONNX Runtime comes in several builds. Choose with `-DROTO_ORT_FLAVOR=`:
 

@@ -18,6 +18,17 @@ find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets S
 find_package(OpenCV 4.5 REQUIRED COMPONENTS core imgproc imgcodecs video calib3d features2d)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(AV REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswscale)
+add_library(av INTERFACE)
+if(WIN32)
+  # Some Windows packages also list FFmpeg's own dependencies, which a shared build does not need.
+  target_include_directories(av INTERFACE ${AV_INCLUDE_DIRS})
+  foreach(l avformat avcodec avutil swscale)
+    find_library(AV_${l} ${l} HINTS ${AV_LIBRARY_DIRS} REQUIRED)
+    target_link_libraries(av INTERFACE ${AV_${l}})
+  endforeach()
+else()
+  target_link_libraries(av INTERFACE PkgConfig::AV)
+endif()
 include(cmake/OnnxRuntime.cmake)
 
 file(GLOB CORE_SRC CONFIGURE_DEPENDS
@@ -26,7 +37,7 @@ file(GLOB CORE_SRC CONFIGURE_DEPENDS
   src/export/*.cpp src/export/*.h)
 add_library(roto_core STATIC ${CORE_SRC})
 target_include_directories(roto_core PUBLIC src)
-target_link_libraries(roto_core PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_LIBS} PkgConfig::AV onnxruntime_ext)
+target_link_libraries(roto_core PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_LIBS} av onnxruntime_ext)
 
 file(GLOB UI_SRC CONFIGURE_DEPENDS src/ui/*.cpp src/ui/*.h)
 add_library(roto_ui STATIC ${UI_SRC})

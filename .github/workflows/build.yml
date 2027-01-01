@@ -38,9 +38,11 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
-        run: brew install --quiet ninja pkgconf qt ffmpeg opencv
+        run: brew install --quiet ninja pkgconf qt ffmpeg@7 opencv@4
       - name: Configure
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: |
+          export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig"
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix opencv@4)"
       - name: Build
         run: cmake --build build --target all bench
       - name: Test
@@ -59,7 +61,7 @@ jobs:
       DEPS: C:\deps
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: deps
         with:
           path: C:\deps
@@ -77,6 +79,11 @@ jobs:
           7z x opencv.exe "-o$env:DEPS" -y | Out-Null
           Remove-Item -Recurse -Force opencv.exe, "$env:DEPS\opencv\sources"
           & "$env:CONDA\Scripts\conda.exe" create -q -y -p "$env:DEPS\ffmpeg" --override-channels -c conda-forge "ffmpeg=7.1" pkg-config
+      - uses: actions/cache/save@v4
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          path: C:\deps
+          key: ${{ steps.deps.outputs.cache-primary-key }}
       - name: Set paths
         run: |
           $ff = "$env:DEPS\ffmpeg\Library"
