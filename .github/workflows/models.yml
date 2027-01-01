@@ -1,0 +1,52 @@
+# Exports the AI models that the app offers under Preferences, AI, Get more models, and checks each
+# against the original. Started by hand it also publishes them as the release "models". That release is
+# marked as a pre-release, so the app never takes it for a new version of itself.
+name: AI models
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths: [.github/workflows/models.yml, tools/**]
+permissions:
+  contents: write
+concurrency:
+  group: models-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  export:
+    name: ${{ matrix.size }} ${{ matrix.resolution }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { size: small, resolution: 512 }
+          - { size: tiny, resolution: 1024 }
+          - { size: small, resolution: 1024 }
+          - { size: large, resolution: 1024 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet --extra-index-url https://download.pytorch.org/whl/cpu -r tools/requirements.txt
+      - name: Export and check
+        run: python tools/export_sam2.py --size ${{ matrix.size }} --resolution ${{ matrix.resolution }}
+      - name: Name the files for the release
+        run: |
+          mkdir out
+          for f in models/*/*; do mv "$f" "out/$(basename "$(dirname "$f")")--$(basename "$f")"; done
+          ls -la out
+          [ "$(ls out | wc -l)" = 6 ]
+      - name: Publish
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          notes="AI models for RotoForge: Preferences, AI, Get more models. SAM 2.1, Copyright Meta Platforms, Inc. and affiliates, Apache License 2.0, converted to ONNX."
+          # Another job may create it at the same moment.
+          gh release view models >/dev/null 2>&1 || gh release create models --prerelease --target "$GITHUB_SHA" --title "AI models" --notes "$notes" || gh release view models >/dev/null
+          gh release upload models out/* --clobber

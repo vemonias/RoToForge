@@ -1,10 +1,6 @@
 // Finds a newer release of the app, downloads it, and puts it in place of the installed one.
 #pragma once
-#include <QNetworkAccessManager>
-#include <QPointer>
-#include <QUrl>
-
-class QNetworkReply;
+#include "ui/Download.h"
 
 namespace roto {
 class Updater : public QObject {
@@ -38,11 +34,10 @@ signals:
     void failed(QString why);
 
 private:
-    QNetworkReply* get(const QUrl& url);
+    void read(const QByteArray& text);
     QUrl m_url;
     QString m_current, m_folder;
     Release m_release;
-    QNetworkAccessManager m_net;
-    QPointer<QNetworkReply> m_reply;
+    Download m_get;
 };
 }  // namespace roto

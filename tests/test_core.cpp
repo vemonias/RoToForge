@@ -10,6 +10,7 @@
 #include "project/Recovery.h"
 #include "track/Tracker.h"
 #include "HttpServer.h"
+#include "ui/ModelStore.h"
 #include "ui/Updater.h"
 using namespace roto;
 
@@ -368,6 +369,47 @@ private slots:
         QCOMPARE(a.at<float>(3, 3), 0.f);
         QVERIFY(a.at<float>(9, 15) > 0.1f && a.at<float>(9, 15) < 0.9f);
     }
+    void modelsAreInstalledWholeOrNotAtAll() {
+        QTemporaryDir t;
+        HttpServer web;
+        const QStringList names{"encoder.onnx", "decoder.onnx", "memory_attention.onnx", "memory_encoder.onnx", "mask_prompt.onnx", "model.json"};
+        QJsonArray assets;
+        auto add = [&](const QString& model, const QString& file, const QByteArray& body) {
+            const QString name = model + "--" + file;
+            web.pages["/" + name.toUtf8()] = body;
+            assets.append(QJsonObject{{"name", name}, {"size", body.size()}, {"browser_download_url", web.url("/" + name)},
+                                      {"digest", "sha256:" + QString::fromLatin1(QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex())}});
+        };
+        for (auto& n : names) add("sam2.1-base-plus-512", n, n == "model.json" ? R"({"name":"Big","backend":"sam2"})" : QByteArray(50000, 'b'));
+        for (auto& n : names) add("sam2.1-small", n, QByteArray(20, 's'));
+        add("sam2.1-large", "encoder.onnx", "not all files are there");
+        add("../sam2.1", "model.json", "a path, not a name");
+        web.pages["/models"] = QJsonDocument(QJsonObject{{"assets", assets}}).toJson();
+
+        const QString folder = t.filePath("models");
+        ModelStore s(QUrl(web.url("/models")), folder);
+        QSignalSpy listed(&s, &ModelStore::listed), done(&s, &ModelStore::installed), bad(&s, &ModelStore::failed);
+        s.list();
+        QTRY_COMPARE(listed.size(), 1);
+        QCOMPARE(s.models().size(), 2);
+        QCOMPARE(s.models()[0].name, "SAM 2.1 Small");
+        const auto m = s.models()[1];
+        QCOMPARE(m.name, "SAM 2.1 Base Plus 512");
+
+        const QByteArray good = std::exchange(web.pages["/sam2.1-base-plus-512--memory_encoder.onnx"], QByteArray(50000, 'x'));
+        s.install(m);
+        QTRY_COMPARE(bad.size(), 1);
+        QVERIFY(!s.isInstalled(m) && findModels({folder}).isEmpty());
+        web.pages["/sam2.1-base-plus-512--memory_encoder.onnx"] = good;
+        s.install(m);
+        QTRY_COMPARE(done.size(), 1);
+        QVERIFY(s.isInstalled(m));
+        QCOMPARE(findModels({folder}).size(), 1);
+        QCOMPARE(findModels({folder})[0].name, "Big");
+        QCOMPARE(QDir(s.pathOf(m)).entryList(QDir::Files).size(), 6);
+        s.remove(m);
+        QVERIFY(!s.isInstalled(m) && findModels({folder}).isEmpty());
+    }
     void updateIsFoundAndChecked() {
         QTemporaryDir t;
         HttpServer web;
@@ -401,7 +443,9 @@ private slots:
         u.download();
         QTRY_COMPARE(bad.size(), 2);
         QCOMPARE(ready.size(), 1);
-        QVERIFY(!QFile::exists(f.fileName()));
+        QVERIFY(!QFile::exists(f.fileName() + ".part"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), package);  // the good download is still there
 
         web.release("1.0.0", package, sha, ".zip");  // nothing for this system: only the page can be offered
         u.check();

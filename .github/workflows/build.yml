@@ -86,6 +86,7 @@ jobs:
           name: installer-linux
           path: dist/*
           compression-level: 0
+          retention-days: 30
           if-no-files-found: error
 
   macos:
@@ -125,6 +126,7 @@ jobs:
           name: installer-macos
           path: dist/*
           compression-level: 0
+          retention-days: 30
           if-no-files-found: error
 
   windows:
@@ -214,6 +216,7 @@ jobs:
           name: installer-windows
           path: dist/*
           compression-level: 0
+          retention-days: 30
           if-no-files-found: error
 
   try:

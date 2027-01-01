@@ -474,7 +474,7 @@ Inspector::Inspector(App& a, QWidget* p) : QScrollArea(p), m_app(a) {
     connect(&a.doc, &Document::frameDataChanged, this, &Inspector::sync);
     auto info = [this](QString n, QString d, QString err) {
         if (!err.isEmpty()) m_aiInfo->setText(QString("%1. The selected model failed to load: %2").arg(n, err));
-        else if (findModels(m_app.modelRoots()).isEmpty()) m_aiInfo->setText(n + ". Install a SAM 2 model for real object recognition; the README explains how.");
+        else if (findModels(m_app.modelRoots()).isEmpty()) m_aiInfo->setText(n + ". Get a SAM 2 model in Preferences, AI, for real object recognition.");
         else m_aiInfo->setText(QString("%1 on %2").arg(n, d));
     };
     connect(&a.ai, &AiEngine::modelChanged, this, info);

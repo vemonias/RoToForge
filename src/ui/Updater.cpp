@@ -1,18 +1,15 @@
 #include "ui/Updater.h"
 #include <QCoreApplication>
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QNetworkReply>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QVersionNumber>
 #include <filesystem>
-#include <memory>
 
 namespace roto {
 
@@ -21,6 +18,10 @@ Updater::Updater(const QUrl& url, const QString& currentVersion, const QString& 
     const auto old = QDateTime::currentDateTime().addSecs(-3600);  // another window may be downloading right now
     for (auto& f : QDir(m_folder).entryInfoList(QDir::Files))
         if (f.lastModified() < old) QFile::remove(f.filePath());
+    connect(&m_get, &Download::fetched, this, &Updater::read);
+    connect(&m_get, &Download::progress, this, &Updater::progress);
+    connect(&m_get, &Download::saved, this, &Updater::ready);
+    connect(&m_get, &Download::failed, this, &Updater::failed);
 }
 QUrl Updater::defaultUrl() { return QUrl("https://api.github.com/repos/" ROTO_UPDATE_REPO "/releases/latest"); }
 QString Updater::packageSuffix() {
@@ -44,76 +45,28 @@ QString Updater::installedPackage() {
 #endif
 }
 
-QNetworkReply* Updater::get(const QUrl& url) {
-    QNetworkRequest r(url);
-    r.setHeader(QNetworkRequest::UserAgentHeader, "RotoForge");
-    r.setTransferTimeout(30000);  // without any data
-    return m_reply = m_net.get(r);
-}
-void Updater::cancel() {
-    if (!m_reply) return;
-    m_reply->disconnect(this);
-    m_reply->abort();
-    m_reply->deleteLater();
-    m_reply = nullptr;
-}
-
-void Updater::check() {
-    cancel();
-    auto* r = get(m_url);
-    connect(r, &QNetworkReply::finished, this, [this, r] {
-        r->deleteLater();
-        if (r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 404) return emit failed("No release has been published yet.");
-        if (r->error()) return emit failed("Could not look for updates: " + r->errorString());
-        const QJsonObject o = QJsonDocument::fromJson(r->readAll()).object();
-        QString tag = o["tag_name"].toString();
-        if (tag.startsWith('v')) tag.remove(0, 1);
-        const auto latest = QVersionNumber::fromString(tag);
-        if (latest.isNull()) return emit failed("Could not look for updates: the answer was not understood.");
-        if (latest <= QVersionNumber::fromString(m_current)) return emit upToDate();
-        m_release = {tag, o["body"].toString(), QUrl(o["html_url"].toString()), {}, {}, {}};
-        for (const QJsonValue a : o["assets"].toArray()) {
-            const QString digest = a["digest"].toString();
-            if (!a["name"].toString().endsWith(packageSuffix()) || !digest.startsWith("sha256:")) continue;
-            m_release.file = QFileInfo(a["name"].toString()).fileName();
-            m_release.download = QUrl(a["browser_download_url"].toString());
-            m_release.sha256 = digest.mid(7).toLower();
-        }
-        emit found();
-    });
-}
-
+void Updater::check() { m_get.fetch(m_url, "No release has been published yet."); }
+void Updater::cancel() { m_get.cancel(); }
 void Updater::download() {
-    cancel();
     QDir().mkpath(m_folder);
-    struct Job {
-        QFile file;
-        QCryptographicHash hash{QCryptographicHash::Sha256};
-        ~Job() { if (file.isOpen()) file.remove(); }  // not finished
-    };
-    auto job = std::make_shared<Job>();
-    job->file.setFileName(m_folder + "/" + m_release.file);
-    if (!job->file.open(QIODevice::WriteOnly)) return emit failed("Could not store the update: " + job->file.errorString());
-    auto* r = get(m_release.download);
-    auto take = [this, r, job] {
-        const QByteArray b = r->readAll();
-        job->hash.addData(b);
-        if (job->file.write(b) == b.size()) return true;
-        cancel();
-        emit failed("Could not store the update: " + job->file.errorString());
-        return false;
-    };
-    connect(r, &QNetworkReply::readyRead, this, take);
-    connect(r, &QNetworkReply::downloadProgress, this, &Updater::progress);
-    connect(r, &QNetworkReply::finished, this, [this, r, job, take] {
-        r->deleteLater();
-        if (r->error()) return emit failed("The download stopped: " + r->errorString());
-        if (!take()) return;
-        if (!job->file.flush()) return emit failed("Could not store the update: " + job->file.errorString());
-        if (job->hash.result().toHex() != m_release.sha256.toLatin1()) return emit failed("The download was damaged. Please try again.");
-        job->file.close();
-        emit ready(job->file.fileName());
-    });
+    m_get.save(m_release.download, m_folder + "/" + m_release.file, m_release.sha256);
+}
+void Updater::read(const QByteArray& text) {
+    const QJsonObject o = QJsonDocument::fromJson(text).object();
+    QString tag = o["tag_name"].toString();
+    if (tag.startsWith('v')) tag.remove(0, 1);
+    const auto latest = QVersionNumber::fromString(tag);
+    if (latest.isNull()) return emit failed("Could not look for updates: the answer was not understood.");
+    if (latest <= QVersionNumber::fromString(m_current)) return emit upToDate();
+    m_release = {tag, o["body"].toString(), QUrl(o["html_url"].toString()), {}, {}, {}};
+    for (const QJsonValue a : o["assets"].toArray()) {
+        const QString digest = a["digest"].toString();
+        if (!a["name"].toString().endsWith(packageSuffix()) || !digest.startsWith("sha256:")) continue;
+        m_release.file = QFileInfo(a["name"].toString()).fileName();
+        m_release.download = QUrl(a["browser_download_url"].toString());
+        m_release.sha256 = digest.mid(7).toLower();
+    }
+    emit found();
 }
 
 QString Updater::install(const QString& file, bool restart) {

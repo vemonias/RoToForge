@@ -64,7 +64,9 @@ For AMD on Linux, point `-DONNXRUNTIME_ROOT=` at a MIGraphX build of ONNX Runtim
 
 ## Add an AI model
 
-SAM 2.1 does the object recognition. The installers contain the fast `tiny` model at 512. For your own build, or for a larger model, export it once; Python is not needed afterwards.
+SAM 2.1 does the object recognition. The installers contain the fast `tiny` model at 512. Larger ones are in the app: **Preferences, AI, Get more models**. They come from the release `models` of this repository, which the "AI models" workflow makes when you run it by hand; like updates, that needs a public repository.
+
+For your own build, or a size that is not offered, export a model yourself; Python is not needed afterwards.
 
 ```bash
 pip install -r tools/requirements.txt

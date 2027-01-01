@@ -610,6 +610,8 @@ AiOptions App::aiOptions(bool classic) const {
     if (!classic) {
         for (auto& m : models)
             if (m.dir == want) o.modelDir = m.dir;
+        for (auto& m : models)  // an AppImage has its own model in another place on every start
+            if (o.modelDir.isEmpty() && QFileInfo(m.dir).fileName() == QFileInfo(want).fileName()) o.modelDir = m.dir;
         if (o.modelDir.isEmpty() && !models.isEmpty()) o.modelDir = models.first().dir;
     }
     o.provider = settings.value("provider", "Auto").toString();

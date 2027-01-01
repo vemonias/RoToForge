@@ -35,4 +35,10 @@ Name: "{autodesktop}\RotoForge"; Filename: "{app}\rotoforge.exe"; Tasks: desktop
 [Run]
 Filename: "{app}\rotoforge.exe"; Description: "{cm:LaunchProgram,RotoForge}"; Flags: nowait postinstall skipifsilent
 ; The app starts this setup to update itself, and asks to be opened again.
-Filename: "{app}\rotoforge.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1')
+Filename: "{app}\rotoforge.exe"; Flags: nowait runasoriginaluser; Check: Relaunch
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
