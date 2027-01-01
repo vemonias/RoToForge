@@ -299,10 +299,13 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           for ($i = 0; $i -lt 120 -and (-not (Test-Path "$app\THIRD-PARTY.md") -or (Get-Process *setup* -ErrorAction Ignore)); $i++) { Start-Sleep 1 }
           if (-not (Test-Path "$app\THIRD-PARTY.md")) { 'The update did not install'; exit 1 }
-          $p = Start-Process -PassThru "$app\rotoforge.exe" '--self-test', "$PWD\result.txt"
-          if (-not $p.WaitForExit(120000)) { $p.Kill(); 'It did not finish'; exit 1 }
-          Get-Content result.txt
-          if ($p.ExitCode) { "exit code $($p.ExitCode)"; exit 1 }
+          for ($i = 1; $i -le 15; $i++) {  # a crash on one start in three has passed here before
+            $p = Start-Process -PassThru "$app\rotoforge.exe" '--self-test', "$PWD\result.txt"
+            $null = $p.Handle  # without this the exit code is lost
+            if (-not $p.WaitForExit(120000)) { $p.Kill(); "Start $i did not finish"; exit 1 }
+            if ($p.ExitCode -or $i -eq 15) { Get-Content result.txt }
+            if ($p.ExitCode) { "start ${i}: exit code $($p.ExitCode)"; exit 1 }
+          }
           Start-Process -Wait "$app\unins000.exe" '/VERYSILENT'
           if (Test-Path "$app\rotoforge.exe") { 'Uninstalling left the app behind'; exit 1 }
 
