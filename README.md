@@ -174,3 +174,7 @@ Known limits:
 - OpenCL covers AI object mattes and blurs. Spline shapes, point feather and growing or shrinking an edge run on the CPU.
 - Several objects are tracked as one batch only with models exported by the current `tools/export_sam2.py`. Export older ones again. On a CPU this is barely faster.
 - SAM 2.1 base-plus can select too little from a single click plus a removal click; on the test clip its first selection scored 0.83. A box or a second click fixed it (0.97 to 0.99).
+
+## License
+
+RotoForge is free software under the GNU General Public License, version 3 or any later version; see `LICENSE.md`. The installers also contain software by others, listed in `packaging/THIRD-PARTY.md`.
