@@ -13,12 +13,12 @@
 namespace roto {
 
 struct FrameKey {
-    QString path;
+    QString media;  // MediaInfo::cacheKey()
     int frame, div;
     bool operator==(const FrameKey&) const = default;
 };
 struct FrameKeyHash {
-    size_t operator()(const FrameKey& k) const { return qHashMulti(0, k.path, k.frame, k.div); }
+    size_t operator()(const FrameKey& k) const { return qHashMulti(0, k.media, k.frame, k.div); }
 };
 using FrameCache = Lru<FrameKey, cv::Mat, FrameKeyHash>;
 

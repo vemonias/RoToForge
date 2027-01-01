@@ -131,6 +131,8 @@ struct MediaInfo {
     int bitDepth = 8;
     bool hasAlpha = false, hasAudio = false, isFloat = false;
     QString codec;
+    QString version;  // changes when the file's contents do; not saved
+    QString cacheKey() const { return path + "|" + version; }
     double fps() const { return fpsDen ? double(fpsNum) / fpsDen : 25; }
     QSize size() const { return {width, height}; }
 };

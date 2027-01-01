@@ -40,9 +40,10 @@ public:
     bool isRunning() const { return m_running; }
     void setHardwareDecode(bool on) { m_hw = on; }
 signals:
-    void transformReady(QString clip, QString layer, int frame, QTransform t, double confidence);
-    void pointsReady(QString clip, QString layer, int frame, QVector<QPointF> pts);  // tracker points
-    void shapeReady(QString clip, QString layer, int frame, QVector<QPointF> pts);   // control points, image space
+    // `run` is the number start() returned: results can still be queued after a run was cancelled.
+    void transformReady(QString clip, QString layer, int frame, QTransform t, double confidence, quint64 run);
+    void pointsReady(QString clip, QString layer, int frame, QVector<QPointF> pts, quint64 run);  // tracker points
+    void shapeReady(QString clip, QString layer, int frame, QVector<QPointF> pts, quint64 run);   // control points, image space
     void progress(int done, int total);
     void finished(QString message, quint64 run);  // empty when the whole range was tracked
 

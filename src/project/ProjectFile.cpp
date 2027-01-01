@@ -8,6 +8,7 @@
 #include <QSaveFile>
 #include <mutex>
 #include <opencv2/imgcodecs.hpp>
+#include "media/VideoReader.h"
 
 namespace roto {
 namespace {
@@ -224,6 +225,7 @@ bool ProjectFile::load(const QString& path, Project& out, QString* error) {
         // Projects keep working when they are moved together with their media.
         const QString rel = QDir::cleanPath(dir.absoluteFilePath(o["relative"].toString()));
         if (!QFile::exists(m.path) && QFile::exists(rel)) m.path = rel;
+        m.version = VideoReader::fileVersion(m.path);
         m.isSequence = o["sequence"].toBool();
         m.width = o["w"].toInt();
         m.height = o["h"].toInt();

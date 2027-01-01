@@ -25,6 +25,7 @@ public:
     cv::Mat read(int frame, PixelKind kind = PixelKind::Rgba8, int div = 1);
     QString decoderName() const;  // e.g. "h264 (cuda)"
     static cv::Size scaledSize(QSize full, int div);
+    static QString fileVersion(const QString& path);  // from size and modification time, of every image in a sequence
     static QStringList findSequence(const QString& path);  // empty when not a numbered sequence
 
 private:

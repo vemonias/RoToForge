@@ -1,5 +1,7 @@
 #include "media/VideoReader.h"
 #include <QDir>
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <algorithm>
@@ -274,6 +276,7 @@ struct VideoReader::Impl {
 VideoReader::VideoReader(const QString& path, bool hw) : d(std::make_unique<Impl>()) {
     d->info.path = path;
     d->hwDecode = hw;
+    d->info.version = fileVersion(path);
     d->open();
 }
 VideoReader::VideoReader(const MediaInfo& i, bool hw) : VideoReader(i.path, hw) {
@@ -320,6 +323,15 @@ cv::Mat VideoReader::read(int f, PixelKind kind, int div) {
     return d->convert(kind, div);
 }
 
+QString VideoReader::fileVersion(const QString& path) {
+    const QStringList images = findSequence(path);
+    QCryptographicHash h(QCryptographicHash::Sha1);
+    for (auto& p : images.isEmpty() ? QStringList{path} : images) {
+        const QFileInfo i(p);
+        h.addData(QString("%1 %2\n").arg(i.size()).arg(i.lastModified().toMSecsSinceEpoch()).toLatin1());
+    }
+    return h.result().toHex();
+}
 QStringList VideoReader::findSequence(const QString& path) {
     static const QStringList exts = {"png", "exr", "jpg", "jpeg", "tif", "tiff", "dpx", "bmp"};
     const QFileInfo fi(path);

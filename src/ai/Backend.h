@@ -13,7 +13,7 @@ namespace roto {
 
 struct AiFrame {
     int index = 0;
-    QString source;  // media path, part of the feature cache key
+    QString source;  // MediaInfo::cacheKey(), part of the feature cache key
     QSize fullSize;
     int frameCount = 0;
     cv::Mat rgba;

@@ -94,7 +94,7 @@ App::App(const QString& dataDir, QObject* parent)
 
     connect(&tracker, &MotionTracker::progress, this, [this](int d, int t) { emit progress("Tracking motion", d, t, QString("Frame %1 of %2").arg(d).arg(t)); });
     connect(&tracker, &MotionTracker::finished, this, [this](QString m, quint64 run) {
-        if (run != m_motionRun) return;  // a newer run has replaced it
+        if (run != m_motionRun) return;  // cancelled, or a newer run has replaced it
         if (!m.isEmpty()) emit message(m, false);
         if (m_motionBackTo >= 0 && doc.layer(m_motionRequest.layerId)) {  // second half of a two-way track
             m_motionRequest.end = std::exchange(m_motionBackTo, -1);
@@ -103,14 +103,17 @@ App::App(const QString& dataDir, QObject* parent)
             m_motionRun = tracker.start(m_motionRequest);
             return;
         }
+        m_motionRun = 0;
         emit progress({}, 0, 0, {});
         refresh();
     });
-    connect(&tracker, &MotionTracker::transformReady, this, [this](QString c, QString l, int f, QTransform t, double) {
+    connect(&tracker, &MotionTracker::transformReady, this, [this](QString c, QString l, int f, QTransform t, double, quint64 run) {
+        if (run != m_motionRun) return;
         doc.applyBackground(c, l, f, [&](Layer& x) { x.track[f] = t; });
         follow(f);
     });
-    connect(&tracker, &MotionTracker::pointsReady, this, [this](QString c, QString id, int f, QVector<QPointF> p) {
+    connect(&tracker, &MotionTracker::pointsReady, this, [this](QString c, QString id, int f, QVector<QPointF> p, quint64 run) {
+        if (run != m_motionRun) return;
         doc.applyBackground(c, id, f, [&](Layer& l) {
             QVector<TrackPoint> used;
             const int s = m_motionStart;
@@ -124,7 +127,8 @@ App::App(const QString& dataDir, QObject* parent)
         });
         follow(f);
     });
-    connect(&tracker, &MotionTracker::shapeReady, this, [this](QString c, QString id, int f, QVector<QPointF> p) {
+    connect(&tracker, &MotionTracker::shapeReady, this, [this](QString c, QString id, int f, QVector<QPointF> p, quint64 run) {
+        if (run != m_motionRun) return;
         auto* clip = doc.clip(c);
         auto* cur = clip ? clip->layer(id) : nullptr;
         if (!cur || cur->spline.points.size() != p.size()) return tracker.cancel();
@@ -255,7 +259,7 @@ bool App::ready(int f, cv::Mat* img, MattePtr* matte, bool schedule) {
     const cv::Mat i = frames.cached(f, div);
     if (i.empty()) return false;
     const QSize size(i.cols, i.rows);
-    const size_t k = MaskRenderer::key(c->layers, f, size);
+    const size_t k = qHashMulti(0, MaskRenderer::key(c->layers, f, size), c->media.cacheKey());
     auto m = m_mattes.get(k);
     if (!m) {
         if (schedule && !m_rendering.contains(k)) {
@@ -533,8 +537,14 @@ void App::cancelTracking() {
         m_trackId = 0;
         emit progress({}, 0, 0, {});
     }
+    cancelMotion();
+}
+void App::cancelMotion() {
     m_motionBackTo = -1;
     tracker.cancel();
+    if (!std::exchange(m_motionRun, 0)) return;  // from here on its queued results are ignored
+    emit progress({}, 0, 0, {});
+    emit message("Tracking stopped", false);
 }
 void App::clearPromptsOnFrame() {
     const Layer* l;
@@ -760,6 +770,7 @@ void App::setPointFeather(double px) {
     }, QString("pointFeather%1/%2/").arg(m_frame).arg(qHash(selectedPoints)));
 }
 void App::clearTrack() {
+    cancelMotion();
     tracker.stop();
     editLayer("Clear tracking", [f = m_frame](Layer& l) {
         // Keep the shape where it is on this frame.

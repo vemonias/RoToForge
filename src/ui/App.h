@@ -169,7 +169,8 @@ private:
     QVector<Layer> m_motionLayers;
     int m_motionStart = 0;
     MotionRequest m_motionRequest;
-    quint64 m_motionRun = 0;
+    void cancelMotion();
+    quint64 m_motionRun = 0;  // 0 when no result is wanted
     int m_motionBackTo = -1;  // frame to track back to once the forward pass ends
     int m_followAt = -1;
     Layer m_clipboard;

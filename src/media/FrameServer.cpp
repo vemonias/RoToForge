@@ -10,15 +10,15 @@ VideoReader& CachedReader::reader() {
     return *m_reader;
 }
 cv::Mat CachedReader::get(int f, int div, int dir) {
-    if (auto c = m_cache.get({m_info.path, f, div})) return *c;
+    if (auto c = m_cache.get({m_info.cacheKey(), f, div})) return *c;
     QElapsedTimer t;
     t.start();
     const int first = dir < 0 && !m_info.isSequence ? std::max(0, f - 11) : f;
     cv::Mat r;
     for (int i = first; i <= f; ++i) {
-        if (i != f && m_cache.contains({m_info.path, i, div})) continue;
+        if (i != f && m_cache.contains({m_info.cacheKey(), i, div})) continue;
         r = reader().read(i, PixelKind::Rgba8, div);
-        m_cache.put({m_info.path, i, div}, r, matBytes(r));
+        m_cache.put({m_info.cacheKey(), i, div}, r, matBytes(r));
     }
     lastDecodeMs = t.nsecsElapsed() / 1e6 / (f - first + 1);
     return r;
@@ -54,16 +54,16 @@ void FrameServer::request(int f, int div, int dir, int first, int last) {
     cv.notify_all();
 }
 cv::Mat FrameServer::cached(int f, int div) const {
-    QString path;
+    QString media;
     {
         std::lock_guard g(m);
-        path = m_info.path;
+        media = m_info.cacheKey();
     }
-    return const_cast<FrameCache&>(m_cache).get({path, f, div}).value_or(cv::Mat());
+    return const_cast<FrameCache&>(m_cache).get({media, f, div}).value_or(cv::Mat());
 }
 bool FrameServer::has(int f, int div) const {
     std::lock_guard g(m);
-    return m_cache.contains({m_info.path, f, div});
+    return m_cache.contains({m_info.cacheKey(), f, div});
 }
 QString FrameServer::decoderName() const {
     std::lock_guard g(m);
@@ -98,7 +98,7 @@ void FrameServer::run() {
                     // A newer request interrupts read-ahead, but never the frame being asked for.
                     if (i > 0 && m_serial != seen) break;
                 }
-                if (m_cache.contains({info.path, n, div})) {
+                if (m_cache.contains({info.cacheKey(), n, div})) {
                     if (i == 0) emit frameReady(n, div);
                     continue;
                 }

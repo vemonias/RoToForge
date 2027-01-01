@@ -732,6 +732,7 @@ void Viewer::finishPen(bool closed) {
 void Viewer::cancelTool() {
     m_pen.clear();
     m_stroke.clear();
+    if (m_drag != Drag::None && m_app.doc.inGesture()) m_moved ? m_app.doc.endGesture() : m_app.doc.cancelGesture();
     m_drag = Drag::None;
     if (!m_app.selectedPoints.isEmpty()) {
         m_app.selectedPoints.clear();

@@ -81,13 +81,13 @@ QString AiEngine::backendName() const { std::lock_guard g(m); return m_name; }
 QString AiEngine::device() const { std::lock_guard g(m); return m_device; }
 
 CachedReader& AiEngine::reader(const MediaInfo& mi) {
-    if (!m_reader || m_reader->info().path != mi.path) m_reader = std::make_unique<CachedReader>(mi, m_frames, m_hw);
+    if (!m_reader || m_reader->info().cacheKey() != mi.cacheKey()) m_reader = std::make_unique<CachedReader>(mi, m_frames, m_hw);
     return *m_reader;
 }
 AiFrame AiEngine::load(const MediaInfo& mi, int frame, int dir) {
     AiFrame f;
     f.index = frame;
-    f.source = mi.path;
+    f.source = mi.cacheKey();
     f.fullSize = mi.size();
     f.frameCount = mi.frameCount;
     if (m_backend->needsPixels(f)) {
@@ -114,7 +114,7 @@ void AiEngine::condition(const MediaInfo& mi, const Layer& l) {
             s.conditioned.remove(f);
         }
     for (auto it = l.prompts.begin(); it != l.prompts.end(); ++it) {
-        const size_t h = it.value().hash();
+        const size_t h = qHashMulti(0, it.value().hash(), mi.cacheKey());
         auto c = s.conditioned.find(it.key());
         if (c != s.conditioned.end() && c->promptHash == h) continue;
         const cv::Mat field = m_backend->segment(load(mi, it.key(), 1), s, it.value());
@@ -135,10 +135,11 @@ void AiEngine::doSegment(const SegJob& j) {
         // Just this frame: other prompted frames are brought up to date when tracking starts.
         ObjectState& s = state(j.layer.id);
         const FramePrompts p = only.prompts[j.frame];
+        const size_t h = qHashMulti(0, p.hash(), j.media.cacheKey());
         auto c = s.conditioned.find(j.frame);
-        if (c == s.conditioned.end() || c->promptHash != p.hash()) {
+        if (c == s.conditioned.end() || c->promptHash != h) {
             const cv::Mat field = m_backend->segment(load(j.media, j.frame, 1), s, p);
-            s.conditioned[j.frame] = {p.hash(), makeMask(field)};
+            s.conditioned[j.frame] = {h, makeMask(field)};
             m_ms = t.nsecsElapsed() / 1e6;
         }
         emit maskReady(j.clip, j.layer.id, j.frame, s.conditioned[j.frame].mask, j.layer.promptsHash(), j.layer.trackGeneration, true);

@@ -14,6 +14,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSet>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -180,11 +181,21 @@ void ExportDialog::accept() {
     const ExportSettings s = settings();
     const auto* x = findFormat(s.formatId);
     const QFileInfo fi(s.path);
-    if (fi.canonicalFilePath() == QFileInfo(m_app.doc.clip()->media.path).canonicalFilePath() && fi.exists()) {
-        QMessageBox::warning(this, "Export", "This would overwrite the source clip. Choose another name.");
-        return;
+    QSet<QString> sources;
+    for (auto& c : m_app.doc.project().clips) {
+        const QStringList images = VideoReader::findSequence(c.media.path);
+        for (auto& p : images.isEmpty() ? QStringList{c.media.path} : images) sources.insert(QFileInfo(p).canonicalFilePath());
     }
-    const bool exists = x->isSequence ? !fi.dir().entryList({fi.completeBaseName() + ".*." + x->extension}, QDir::Files).isEmpty() : fi.exists();
+    bool exists = false;
+    for (int i = 0; i <= (x->isSequence ? s.last - s.first : 0); ++i) {
+        const QFileInfo out(x->isSequence ? VideoWriter::sequencePath(s.path, x->extension, s.startNumber + i) : s.path);
+        if (!out.exists()) continue;
+        exists = true;
+        if (sources.contains(out.canonicalFilePath())) {
+            QMessageBox::warning(this, "Export", "This would overwrite the source clip. Choose another name.");
+            return;
+        }
+    }
     if (exists && QMessageBox::question(this, "Export", x->isSequence ? "Images with this name already exist. Overwrite them?" : "The file already exists. Overwrite it?") != QMessageBox::Yes) return;
     m_app.settings.setValue("lastExport", QJsonDocument(s.toJson()).toJson());
     m_app.settings.setValue("exportDir", fi.absolutePath());

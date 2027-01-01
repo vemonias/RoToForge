@@ -1,12 +1,16 @@
 // Drives the real main window with mouse and keyboard events.
+#include <QComboBox>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSignalSpy>
 #include "TestClip.h"
 #include "mask/Shape.h"
 #include "project/ProjectFile.h"
+#include "ui/Dialogs.h"
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
 #include "ui/Timeline.h"
@@ -205,6 +209,67 @@ private slots:
         for (int f : {0, N - 1}) QVERIFY(iouAlpha(MaskRenderer::renderLayer(app->doc.clip()->layers, *layer(), f, {W, H}, 1, {}), f) > 0.93);
         act("undo")->trigger();  // one step removes the whole track
         QVERIFY(layer()->track.isEmpty());
+    }
+    void cancelledTrackLeavesNothing_data() {
+        QTest::addColumn<bool>("undo");
+        QTest::newRow("undo") << true;
+        QTest::newRow("clear") << false;
+    }
+    void cancelledTrackLeavesNothing() {
+        QFETCH(bool, undo);
+        app->addSpline(shape::ellipse({60, 66, 60, 60}, 0), "Ellipse");
+        int n = 0;
+        connect(&app->tracker, &MotionTracker::transformReady, this, [&] { ++n; });
+        app->trackMotion(TrackMethod::Planar, PlanarModel::Translation, N - 1);
+        QTRY_VERIFY(n >= 1);
+        QTest::qSleep(100);  // let results queue up
+        if (undo) act("undo")->trigger(); else app->clearTrack();
+        QTRY_VERIFY(!app->tracker.isRunning());
+        QTest::qWait(50);
+        QVERIFY(layer()->track.isEmpty());
+        app->setFrame(0);  // tracking had moved on
+        app->trackMotion(TrackMethod::Planar, PlanarModel::Translation, N - 1);  // and a new track still works
+        QTRY_COMPARE_WITH_TIMEOUT(layer()->track.size(), N, 20000);
+    }
+    void escapeDuringDragKeepsUndo() {
+        app->setMode(Mode::Advanced);
+        app->setTool(Tool::Select);
+        app->addSpline(shape::rectangle({60, 60, 80, 60}, 0), "Rectangle");
+        app->doc.setSaved(app->doc.path());
+        QTest::mousePress(v, Qt::LeftButton, {}, at({60, 60}));
+        for (int i = 1; i < 9; ++i) QTest::mouseMove(v, at(QPointF(60 - i * 3, 60)));
+        act("stop")->trigger();
+        QTest::mouseRelease(v, Qt::LeftButton, {}, at({36, 60}));
+        QVERIFY(!app->doc.inGesture());
+        QVERIFY(app->doc.isModified());
+        act("undo")->trigger();
+        QCOMPARE(layer()->spline.at(0)[0].p, QPointF(60, 60));
+    }
+    void exportNeverOverwritesSource_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<bool>("refused");
+        QTest::newRow("pattern") << "shot_####.png" << true;
+        QTest::newRow("new name") << "matte_####.png" << false;
+    }
+    void exportNeverOverwritesSource() {
+        QFETCH(QString, name);
+        QFETCH(bool, refused);
+        QDir().mkpath(dir.filePath("plate"));
+        write(dir.filePath("plate/shot_####.png"), "png", 3);
+        win->importFiles({dir.filePath("plate/shot_0001.png")});
+        QCOMPARE(app->doc.project().clips.size(), 2);
+        app->doc.setActiveClip(app->doc.project().clips[0].id);  // the images belong to another clip
+        ExportDialog d(*app);
+        for (auto* b : d.findChildren<QComboBox*>())
+            if (const int i = b->findData("png"); i >= 0) b->setCurrentIndex(i);
+        d.findChild<QLineEdit*>({}, Qt::FindDirectChildrenOnly)->setText(dir.filePath("plate/" + name));
+        QString said;
+        QTimer::singleShot(200, this, [&] {
+            if (auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) said = m->text(), m->reject();
+        });
+        static_cast<QDialog&>(d).accept();
+        QCOMPARE(d.result() == QDialog::Rejected, refused);
+        QCOMPARE(said.contains("overwrite the source"), refused);
     }
     void idleMeansIdle() {
         QTest::qWait(500);

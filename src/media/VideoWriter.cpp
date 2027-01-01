@@ -105,7 +105,7 @@ struct VideoWriter::Impl {
     AvPtr<AVFrame> frame{av_frame_alloc()};
     AvPtr<AVPacket> pkt{av_packet_alloc()};
     int n = 0;
-    bool finished = false;
+    bool headerWritten = false, finished = false;
     AvPtr<AVFormatContext> audioIn;
     int audioIdx = -1;
     AVStream* audioOut = nullptr;
@@ -116,7 +116,7 @@ struct VideoWriter::Impl {
 
     ~Impl() {
         if (!fmt) return;
-        if (!finished) av_write_trailer(fmt);
+        if (headerWritten && !finished) av_write_trailer(fmt);  // crashes on a file that never opened
         if (!(fmt->oformat->flags & AVFMT_NOFILE)) avio_closep(&fmt->pb);
         avformat_free_context(fmt);
     }
@@ -162,6 +162,7 @@ struct VideoWriter::Impl {
             openAudio();
             avCheck(avio_open(&fmt->pb, c.path.toUtf8().constData(), AVIO_FLAG_WRITE), "Could not create the output file");
             avCheck(avformat_write_header(fmt, nullptr), "Could not write the file header");
+            headerWritten = true;
         } else {
             makeEncoder();
         }
@@ -257,16 +258,17 @@ struct VideoWriter::Impl {
             }
         }
     }
-    QString seqPath(int i) const {  // name.png -> name.0001.png; "####" sets position and padding
-        QFileInfo fi(c.path);
-        QString base = fi.completeBaseName();
-        int a = base.indexOf('#'), pad = 0;
-        if (a < 0) { base += ".####"; a = base.indexOf('#'); }
-        while (a + pad < base.size() && base[a + pad] == '#') ++pad;
-        base.replace(a, pad, QString("%1").arg(c.startNumber + i, pad, 10, QChar('0')));
-        return fi.dir().filePath(base + "." + k->ext);
-    }
 };
+
+QString VideoWriter::sequencePath(const QString& path, const QString& extension, int number) {
+    const QFileInfo fi(path);
+    QString base = fi.completeBaseName();
+    int a = base.indexOf('#'), pad = 0;
+    if (a < 0) { base += ".####"; a = base.indexOf('#'); }
+    while (a + pad < base.size() && base[a + pad] == '#') ++pad;
+    base.replace(a, pad, QString("%1").arg(number, pad, 10, QChar('0')));
+    return fi.dir().filePath(base + "." + extension);
+}
 
 VideoWriter::VideoWriter(const WriterConfig& c) : d(std::make_unique<Impl>()) {
     d->c = c;
@@ -281,7 +283,7 @@ void VideoWriter::write(const cv::Mat& m) {
         d->fill(m);
         d->frame->pts = d->n;
         d->frame->quality = d->enc->global_quality;
-        QFile f(d->seqPath(d->n));
+        QFile f(sequencePath(d->c.path, d->k->ext, d->c.startNumber + d->n));
         if (!f.open(QIODevice::WriteOnly)) throw MediaError("Could not create " + f.fileName().toStdString());
         avCheck(avcodec_send_frame(d->enc.get(), d->frame.get()), "Encoding failed");
         avcodec_send_frame(d->enc.get(), nullptr);

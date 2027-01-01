@@ -35,6 +35,8 @@ public:
     // CV_8UC4, CV_16UC4 or CV_32FC4 RGBA. Float is linear light; write it only to float formats.
     void write(const cv::Mat& rgba);
     void finish();
+    // Where one image of a sequence goes: name.png -> name.0001.png; "####" sets position and padding.
+    static QString sequencePath(const QString& path, const QString& extension, int number);
     QString audioNote() const;  // why audio was left out, if it was
 private:
     struct Impl;

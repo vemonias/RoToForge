@@ -39,7 +39,7 @@ private slots:
         FrameCache cache(64 << 20);
         CachedReader r(VideoReader(p).info(), cache, false);
         QCOMPARE(r.get(20, 2, -1).cols, W / 2);
-        QVERIFY(cache.contains({p, 12, 2}));  // backwards reads decode a run at once
+        QVERIFY(cache.contains({VideoReader(p).info().cacheKey(), 12, 2}));  // backwards reads decode a run at once
     }
     void frameServerDelivers() {
         const QString p = write(t.filePath("s.mp4"), "h264");
@@ -48,6 +48,29 @@ private slots:
         s.request(5, 1, 1, 0, N - 1);
         QTRY_VERIFY(s.has(5, 1) && s.has(N - 1, 1));
         QVERIFY(meanDiff(s.cached(5, 1), frame(5)) < 7);
+    }
+    void replacedFileIsReadAgain() {
+        const QString p = write(t.filePath("replaced.mov"), "qtrle", 3);
+        FrameCache cache(64 << 20);
+        const MediaInfo before = VideoReader(p, false).info();
+        CachedReader(before, cache, false).get(0, 1);
+        WriterConfig c;
+        c.path = p; c.formatId = "qtrle"; c.width = W; c.height = H;
+        VideoWriter w(c);
+        const cv::Mat grey(H, W, CV_8UC4, cv::Scalar(90, 90, 90, 255));
+        w.write(grey);
+        w.finish();
+        const MediaInfo after = VideoReader(p, false).info();
+        QVERIFY(after.version != before.version);
+        QVERIFY(meanDiff(CachedReader(after, cache, false).get(0, 1), grey) < 2);
+        QCOMPARE(VideoReader::fileVersion(p), after.version);
+    }
+    void failedOpenIsAnError() {  // used to crash while cleaning up
+        WriterConfig c;
+        c.path = t.filePath("folder.mov");
+        c.formatId = "qtrle"; c.width = W; c.height = H;
+        QVERIFY(QDir().mkpath(c.path));
+        QVERIFY_THROWS_EXCEPTION(MediaError, VideoWriter{c});
     }
     void rejectsNonsense() {
         QFile f(t.filePath("bad.mp4"));

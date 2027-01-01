@@ -161,7 +161,7 @@ void MotionTracker::run(MotionRequest r) {
             }
             QVector<QPointF> out(layer.trackers.size(), QPointF(qQNaN(), qQNaN()));
             for (int i = 0; i < idx.size(); ++i) out[idx[i]] = QPointF(n[i].x, n[i].y);
-            emit pointsReady(r.clipId, r.layerId, f, out);
+            emit pointsReady(r.clipId, r.layerId, f, out, m_run);
             p = n;
             prev = g;
             emit progress(++done, total);
@@ -221,7 +221,7 @@ void MotionTracker::run(MotionRequest r) {
                 if (auto h2 = fit(a2, back, r.model, true, &inl2); h2 && inl2 > 0.5) H = *h2, inl = std::max(inl, inl2);
             }
             // startOwn maps shape to image at the start; H carries it to this frame.
-            emit transformReady(r.clipId, r.layerId, f, startOwn * outer0 * fromH(H) * outerInverse(f), inl);
+            emit transformReady(r.clipId, r.layerId, f, startOwn * outer0 * fromH(H) * outerInverse(f), inl, m_run);
             cv::perspectiveTransform(ref, cur, H);
             // Drop points that left the frame, and refill when too few are left.
             std::vector<cv::Point2f> r2, c2;
@@ -286,7 +286,7 @@ void MotionTracker::run(MotionRequest r) {
             }
             QVector<QPointF> out;
             for (auto& q : n) out << QPointF(q.x, q.y);
-            emit shapeReady(r.clipId, r.layerId, f, out);
+            emit shapeReady(r.clipId, r.layerId, f, out, m_run);
             p = n;
             prev = g;
             emit progress(++done, total);
