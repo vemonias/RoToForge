@@ -13,7 +13,9 @@ get linuxdeploy-x86_64.AppImage linuxdeploy/linuxdeploy/releases/download/1-alph
 get linuxdeploy-plugin-qt-x86_64.AppImage linuxdeploy/linuxdeploy-plugin-qt/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-qt-x86_64.AppImage 15106be885c1c48a021198e7e1e9a48ce9d02a86dd0a1848f00bdbf3c1c92724
 export APPIMAGE_EXTRACT_AND_RUN=1 QMAKE=${QMAKE:-$(command -v qmake6)} NO_STRIP=1
 export EXTRA_PLATFORM_PLUGINS="libqwayland-generic.so;libqwayland-egl.so" EXTRA_QT_MODULES="waylandcompositor"
-mkdir -p AppDir/usr/models
+mkdir -p AppDir/usr/models AppDir/usr/lib
+# linuxdeploy leaves this to the system, but not every system has it. It only forwards calls to the system's OpenGL.
+cp -L "$(ldconfig -p | awk '/libOpenGL.so.0 .*x86-64/ {print $NF; exit}')" AppDir/usr/lib/
 cp -r "$models"/. AppDir/usr/models/
 cp "$here/THIRD-PARTY.md" AppDir/usr/
 cp "$here/icon.png" rotoforge.png
