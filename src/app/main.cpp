@@ -1,11 +1,13 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QMessageBox>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTimer>
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
+#include "ui/Viewer.h"
 
 int main(int argc, char** argv) {
     QSurfaceFormat f;
@@ -24,6 +26,10 @@ int main(int argc, char** argv) {
     p.addPositionalArgument("files", "A project, or media to import.", "[files...]");
     p.process(app);
     roto::theme::apply(app);
+    if (!roto::Viewer::openGlWorks()) {
+        QMessageBox::critical(nullptr, "RotoForge", "RotoForge needs OpenGL 3.3, which this display does not offer. Updating the graphics driver usually fixes this.");
+        return 1;
+    }
     const QString dir = p.isSet("data-dir") ? p.value("data-dir") : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QDir().mkpath(dir);
     roto::App core(QDir(dir).absolutePath());

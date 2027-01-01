@@ -9,12 +9,12 @@ Switching between them (Tab) never changes your work. AI objects and splines liv
 
 ## Build
 
-Needs a C++20 compiler, CMake 3.21+, Qt 6.4+, FFmpeg 6+ and OpenCV 4.6+. CMake downloads ONNX Runtime.
+Needs a C++20 compiler, CMake 3.24+, Qt 6.4+, FFmpeg 6+ and OpenCV 4.6+. CMake downloads ONNX Runtime.
 
 **Ubuntu 24.04**
 
 ```bash
-sudo apt install build-essential cmake ninja-build pkg-config qt6-base-dev libqt6opengl6-dev libqt6svg6-dev libopencv-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
+sudo apt install build-essential cmake ninja-build pkg-config qt6-base-dev qt6-svg-dev libopencv-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
 ```
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build

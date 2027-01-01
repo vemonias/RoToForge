@@ -14,6 +14,7 @@ class Viewer : public QOpenGLWidget, protected QOpenGLExtraFunctions {
 public:
     explicit Viewer(App& app, QWidget* parent = nullptr);
     ~Viewer() override;
+    static bool openGlWorks();  // whether this display offers the OpenGL 3.3 the viewer needs
     void fit();
     void setZoom(double z);
     double zoom() const { return m_zoom; }

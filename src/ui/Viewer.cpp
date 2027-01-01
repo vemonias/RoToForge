@@ -1,4 +1,5 @@
 #include "ui/Viewer.h"
+#include <QOffscreenSurface>
 #include <QDragEnterEvent>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -57,6 +58,7 @@ Viewer::Viewer(App& app, QWidget* parent) : QOpenGLWidget(parent), m_app(app) {
     connect(&app, &App::toolChanged, this, [this] { m_pen.clear(); updateCursor(); update(); });
 }
 Viewer::~Viewer() {
+    if (!context()) return;
     makeCurrent();
     if (m_tex[0]) glDeleteTextures(3, m_tex);
     m_vao.destroy();
@@ -95,6 +97,13 @@ void Viewer::zoomAt(QPointF w, double k) {
 void Viewer::resizeEvent(QResizeEvent* e) {
     QOpenGLWidget::resizeEvent(e);
     if (m_fitted) fit();
+}
+
+bool Viewer::openGlWorks() {
+    QOffscreenSurface s;
+    s.create();
+    QOpenGLContext c;
+    return c.create() && c.makeCurrent(&s) && c.format().version() >= qMakePair(3, 3);
 }
 
 // ---- drawing ------------------------------------------------------------------------------------------

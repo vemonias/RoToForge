@@ -41,6 +41,7 @@ class TestUi : public QObject {
 
 private slots:
     void initTestCase() {
+        if (!Viewer::openGlWorks()) QSKIP("These tests need a display with OpenGL 3.3, for example xvfb-run");
         theme::apply(*qApp);
         clip = write(dir.filePath("clip.mov"), "qtrle");
     }
