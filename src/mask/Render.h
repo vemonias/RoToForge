@@ -34,5 +34,6 @@ public:
     static void applyPaint(cv::Mat& field, const QVector<Stroke>& strokes, QSize frameSize);
 
     static void setUseOpenCL(bool on);
+    static bool usesOpenCL();
 };
 }  // namespace roto

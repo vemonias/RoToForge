@@ -223,7 +223,7 @@ PreferencesDialog::PreferencesDialog(App& a, const QList<QAction*>& actions, QWi
 
     auto* perf = page("Performance");
     auto *fc = spin("frameCacheMB", 2048, 128, 262144, " MB"), *mc = spin("matteCacheMB", 1024, 64, 65536, " MB"), *ac = spin("aiCacheMB", 1024, 64, 65536, " MB"), *dc = spin("diskCacheGB", 20, 1, 2000, " GB");
-    auto *hw = check("hwDecode", true, "Decode video on the GPU when possible"), *disk = check("diskCache", true, "Keep AI frame features on disk"), *cl = check("openCL", false, "Blur mattes on the GPU (OpenCL)");
+    auto *hw = check("hwDecode", true, "Decode video on the GPU when possible"), *disk = check("diskCache", true, "Keep AI frame features on disk"), *cl = check("openCL", false, "Render mattes on the GPU (OpenCL)");
     auto* dir = new QLineEdit(a.settings.value("cacheDir").toString());
     auto* pick = new QPushButton("Browse...");
     auto* dr = new QHBoxLayout;

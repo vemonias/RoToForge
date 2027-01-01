@@ -1,5 +1,6 @@
 #include <QtTest>
 #include "ai/Backend.h"
+#include <opencv2/imgproc.hpp>
 #include "mask/Render.h"
 #include "mask/Shape.h"
 #include "project/Document.h"
@@ -113,6 +114,29 @@ private slots:
         const cv::Mat r = MaskRenderer::refineEdges(rough, img, 10, 0.5);
         QVERIFY(r.at<float>(50, 98) < 0.02f && r.at<float>(50, 101) > 0.7f);
         QVERIFY(cv::norm(r, want, cv::NORM_L1) < 0.6 * cv::norm(rough, want, cv::NORM_L1));
+    }
+    void gpuMattesMatchCpu() {
+        MaskRenderer::setUseOpenCL(true);
+        if (!MaskRenderer::usesOpenCL()) QSKIP("No OpenCL device");
+        cv::Mat field(128, 224, CV_8U, cv::Scalar(0)), rgba(540, 960, CV_8UC4);
+        cv::circle(field, {110, 64}, 40, 255, -1, cv::LINE_AA);
+        cv::randu(rgba, 0, 90);
+        cv::circle(rgba, {478, 268}, 165, {200, 180, 90, 255}, -1, cv::LINE_AA);
+        Layer l;
+        l.kind = LayerKind::Object;
+        l.masks[0] = makeMask(field);
+        for (double radius : {0.0, 2.0, 12.0})
+            for (double smooth : {0.0, 9.0}) {
+                l.refineRadius = radius;
+                l.smooth = smooth;
+                l.feather = smooth;
+                auto draw = [&](bool gpu) { MaskRenderer::setUseOpenCL(gpu); return MaskRenderer::render({l}, 0, {960, 540}, 1, [&] { return rgba; }, false)->alpha.clone(); };
+                const cv::Mat c = draw(false), g = draw(true);
+                QVERIFY(MaskRenderer::usesOpenCL());  // did not fall back
+                const double d = cv::norm(c, g, cv::NORM_INF);
+                QVERIFY2(d < 0.012, qPrintable(QString("radius %1, smooth %2: %3").arg(radius).arg(smooth).arg(d)));
+            }
+        MaskRenderer::setUseOpenCL(false);
     }
     void renderKeyChangesOnlyWhenPixelsDo() {
         Layer l = splineLayer(shape::rectangle({0, 0, 50, 50}, 0));

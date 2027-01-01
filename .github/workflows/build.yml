@@ -23,12 +23,14 @@ jobs:
       - name: Install libraries
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq ninja-build pkg-config qt6-base-dev qt6-svg-dev libopencv-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev qt6-multimedia-dev xvfb libgl1-mesa-dri
+          sudo apt-get install -yq ninja-build pkg-config qt6-base-dev qt6-svg-dev libopencv-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev qt6-multimedia-dev xvfb libgl1-mesa-dri pocl-opencl-icd
       - name: Configure
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --target all bench
       - name: Test
+        env:
+          OPENCV_OPENCL_DEVICE: ":CPU:"  # runs the OpenCL code without a GPU
         run: xvfb-run -a -s "-screen 0 1600x1200x24" ctest --test-dir build --output-on-failure
 
   macos:

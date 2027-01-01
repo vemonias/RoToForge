@@ -11,9 +11,11 @@ namespace roto {
 
 static std::atomic<bool> g_opencl{false};
 void MaskRenderer::setUseOpenCL(bool on) {
-    g_opencl = on && cv::ocl::haveOpenCL();
-    cv::ocl::setUseOpenCL(g_opencl);
+    cv::ocl::setUseOpenCL(on);
+    g_opencl = on && cv::ocl::useOpenCL();  // stays off when there is a driver but no usable device
 }
+
+bool MaskRenderer::usesOpenCL() { return g_opencl; }
 
 // Gaussian for small radii; three box passes beyond that, whose cost does not grow with radius.
 template <class M>
@@ -39,14 +41,19 @@ cv::Mat MaskRenderer::blur(const cv::Mat& a, double sigma) {
     if (sigma < 0.2) return a;
     cv::Mat r;
     if (g_opencl) {
-        cv::UMat ua, ur;
-        a.copyTo(ua);
-        cv::ocl::setUseOpenCL(true);  // the flag is per thread
-        blurInto(ua, ur, sigma);
-        ur.copyTo(r);
-    } else {
-        blurInto(a, r, sigma);
+        try {
+            cv::UMat ua, ur;
+            a.copyTo(ua);
+            cv::ocl::setUseOpenCL(true);  // the flag is per thread
+            blurInto(ua, ur, sigma);
+            ur.copyTo(r);
+            return r;
+        } catch (const cv::Exception& e) {
+            qWarning("GPU blur stopped working, using the CPU: %s", e.what());
+            setUseOpenCL(false);
+        }
     }
+    blurInto(a, r, sigma);
     return r;
 }
 
@@ -153,6 +160,112 @@ cv::Mat MaskRenderer::refineEdges(const cv::Mat& alpha, const cv::Mat& rgba, dou
         }
     });
     return q;
+}
+
+// The same filter on the GPU. OpenCV's own OpenCL code does the resizing and box filters.
+static const char* const kGuided = R"CL(
+#define AT(p, s, o, T) ((__global T*)((__global uchar*)p + o + y * s + x * (int)sizeof(T)))
+#define IMG(n, T) __global T* n, int n##_s, int n##_o
+#define OUT(n, T) IMG(n, T), int rows, int cols
+__kernel void products(IMG(I, const float4), IMG(P, const float), IMG(A, float4), IMG(B, float4), OUT(C, float4)) {
+    const int x = get_global_id(0), y = get_global_id(1);
+    if (x >= cols || y >= rows) return;  // OpenCV rounds the work size up
+    const float4 v = *AT(I, I_s, I_o, const float4);
+    const float q = *AT(P, P_s, P_o, const float);
+    *AT(A, A_s, A_o, float4) = (float4)(v.xyz * q, q);
+    *AT(B, B_s, B_o, float4) = (float4)(v.x * v.xyz, 0);
+    *AT(C, C_s, C_o, float4) = (float4)(v.y * v.y, v.y * v.z, v.z * v.z, 0);
+}
+__kernel void solve(IMG(I, const float4), IMG(P, const float4), IMG(A, const float4), IMG(B, const float4), OUT(O, float4), float eps) {
+    const int x = get_global_id(0), y = get_global_id(1);
+    if (x >= cols || y >= rows) return;  // OpenCV rounds the work size up
+    const float3 m = AT(I, I_s, I_o, const float4)->xyz;
+    const float4 ip = *AT(P, P_s, P_o, const float4), a = *AT(A, A_s, A_o, const float4), b = *AT(B, B_s, B_o, const float4);
+    const float3 c = ip.xyz - m * ip.w;
+    const float s00 = a.x - m.x * m.x + eps, s01 = a.y - m.x * m.y, s02 = a.z - m.x * m.z;
+    const float s11 = b.x - m.y * m.y + eps, s12 = b.y - m.y * m.z, s22 = b.z - m.z * m.z + eps;
+    const float i00 = s11 * s22 - s12 * s12, i01 = s02 * s12 - s01 * s22, i02 = s01 * s12 - s02 * s11;
+    const float i11 = s00 * s22 - s02 * s02, i12 = s02 * s01 - s00 * s12, i22 = s00 * s11 - s01 * s01;
+    const float3 r = (float3)(i00 * c.x + i01 * c.y + i02 * c.z, i01 * c.x + i11 * c.y + i12 * c.z, i02 * c.x + i12 * c.y + i22 * c.z)
+                     / (s00 * i00 + s01 * i01 + s02 * i02);
+    *AT(O, O_s, O_o, float4) = (float4)(r, ip.w - dot(r, m));
+}
+__kernel void apply(IMG(I, const float4), IMG(C, const float4), OUT(O, float)) {
+    const int x = get_global_id(0), y = get_global_id(1);
+    if (x >= cols || y >= rows) return;  // OpenCV rounds the work size up
+    const float4 c = *AT(C, C_s, C_o, const float4);
+    const float v = dot(c.xyz, AT(I, I_s, I_o, const float4)->xyz) + c.w;
+    *AT(O, O_s, O_o, float) = clamp((v - 0.14f) / 0.72f, 0.f, 1.f);
+}
+)CL";
+template <class... A>
+static void runKernel(const char* name, const cv::UMat& out, A... args) {
+    static const cv::ocl::ProgramSource src(kGuided);
+    cv::ocl::Kernel k(name, src);
+    size_t global[] = {size_t(out.cols), size_t(out.rows)};
+    if (k.empty() || !k.args(args...).run(2, global, nullptr, false)) throw std::runtime_error("OpenCL kernel failed");
+}
+static cv::UMat refineGpu(const cv::UMat& alpha, const cv::Mat& rgba, double radius, double detail) {
+    using K = cv::ocl::KernelArg;
+    const int sub = radius >= 4 ? 2 : 1;
+    const int r = std::max(1, int(std::round(radius / sub))), k = 2 * r + 1;
+    const float eps = float(std::pow(10.0, -2.0 - 3.0 * detail));
+    cv::UMat u8, full, I, p;
+    rgba.copyTo(u8);
+    if (u8.size() != alpha.size()) cv::resize(u8, u8, alpha.size(), 0, 0, cv::INTER_LINEAR);
+    u8.convertTo(full, CV_32FC4, 1 / 255.0);
+    if (sub > 1) {
+        cv::resize(full, I, {}, 1.0 / sub, 1.0 / sub, cv::INTER_AREA);
+        cv::resize(alpha, p, I.size(), 0, 0, cv::INTER_AREA);
+    } else {
+        I = full;
+        p = alpha;
+    }
+    auto box = [&](const cv::UMat& s) {
+        cv::UMat d;
+        cv::boxFilter(s, d, CV_32F, {k, k}, {-1, -1}, true, cv::BORDER_REFLECT);
+        return d;
+    };
+    cv::UMat ip(p.size(), CV_32FC4), a(p.size(), CV_32FC4), b(p.size(), CV_32FC4), ab(p.size(), CV_32FC4);
+    runKernel("products", b, K::ReadOnlyNoSize(I), K::ReadOnlyNoSize(p), K::WriteOnlyNoSize(ip), K::WriteOnlyNoSize(a), K::WriteOnly(b));
+    const cv::UMat mI = box(I), mP = box(ip), mA = box(a), mB = box(b);
+    runKernel("solve", ab, K::ReadOnlyNoSize(mI), K::ReadOnlyNoSize(mP), K::ReadOnlyNoSize(mA), K::ReadOnlyNoSize(mB), K::WriteOnly(ab), eps);
+    ab = box(ab);
+    if (sub > 1) cv::resize(ab, ab, alpha.size(), 0, 0, cv::INTER_LINEAR);
+    cv::UMat q(alpha.size(), CV_32F);
+    runKernel("apply", q, K::ReadOnlyNoSize(full), K::ReadOnlyNoSize(ab), K::WriteOnly(q));
+    return q;
+}
+// An object's matte up to and including "Smooth", without leaving the GPU in between. Empty if the GPU fails.
+static cv::Mat objectOnGpu(const cv::Mat& field, QSize size, const cv::Mat& guide, double radius, double detail, double smooth) {
+    try {
+        cv::ocl::setUseOpenCL(true);  // the flag is per thread
+        cv::UMat f, a;
+        field.copyTo(f);
+        f.convertTo(f, CV_32F, 1, -128);
+        cv::resize(f, a, {size.width(), size.height()}, 0, 0, size.width() > field.cols ? cv::INTER_CUBIC : cv::INTER_AREA);
+        auto clamped = [](const cv::UMat& x, double k, double o) {
+            cv::UMat t;
+            x.convertTo(t, CV_32F, k, o);
+            cv::min(t, 1.0, t);
+            cv::max(t, 0.0, t);
+            return t;
+        };
+        a = clamped(a, 1 / 48.0, 0.5);
+        if (!guide.empty()) a = refineGpu(a, guide, radius, detail);
+        if (smooth > 0.2) {
+            cv::UMat t;
+            blurInto(a, t, smooth / 2);
+            a = clamped(t, std::max(1.0, smooth), 0.5 - 0.5 * std::max(1.0, smooth));
+        }
+        cv::Mat r;
+        a.copyTo(r);
+        return r;
+    } catch (const std::exception& e) {
+        qWarning("GPU matte rendering stopped working, using the CPU: %s", e.what());
+        MaskRenderer::setUseOpenCL(false);
+        return {};
+    }
 }
 
 cv::Mat MaskRenderer::fieldToAlpha(const cv::Mat& field, QSize size) {
@@ -299,6 +412,7 @@ static cv::Mat renderChildren(const QVector<Layer>& ls, const QString& parent, i
 static cv::Mat renderOne(const QVector<Layer>& ls, const Layer& l, int frame, QSize size, double scale,
                          const GuideFn& guide, cv::Mat* tint, int depth) {
     cv::Mat a;
+    bool smoothed = false;
     if (l.kind == LayerKind::Group) {
         a = renderChildren(ls, l.id, frame, size, scale, guide, tint, depth + 1);
     } else if (l.kind == LayerKind::Spline) {
@@ -309,12 +423,17 @@ static cv::Mat renderOne(const QVector<Layer>& ls, const Layer& l, int frame, QS
             pointFeather(a, path, pts, l.spline.closed, l.spline.strokeWidth, scale);
         }
     } else if (const MaskPtr m = l.masks.value(frame)) {
-        a = MaskRenderer::fieldToAlpha(temporalField(l, frame, m->field), size);
-        if (l.refineRadius * scale >= 0.5 && guide)
-            a = MaskRenderer::refineEdges(a, guide(), l.refineRadius * scale, l.refineDetail);
+        const cv::Mat field = temporalField(l, frame, m->field);
+        const cv::Mat picture = l.refineRadius * scale >= 0.5 && guide ? guide() : cv::Mat();
+        if (g_opencl) a = objectOnGpu(field, size, picture, l.refineRadius * scale, l.refineDetail, l.smooth * scale);
+        smoothed = !a.empty();
+        if (a.empty()) {
+            a = MaskRenderer::fieldToAlpha(field, size);
+            if (!picture.empty()) a = MaskRenderer::refineEdges(a, picture, l.refineRadius * scale, l.refineDetail);
+        }
     }
     if (a.empty()) a = cv::Mat::zeros(size.height(), size.width(), CV_32F);
-    if (l.smooth * scale > 0.2) {
+    if (!smoothed && l.smooth * scale > 0.2) {
         a = MaskRenderer::blur(a, l.smooth * scale / 2);
         cv::Mat t;
         a.convertTo(t, CV_32F, std::max(1.0, l.smooth * scale), 0.5 - 0.5 * std::max(1.0, l.smooth * scale));
