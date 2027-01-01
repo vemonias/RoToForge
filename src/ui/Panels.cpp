@@ -546,6 +546,7 @@ PerformancePanel::PerformancePanel(App& a, QWidget* p) : QWidget(p), m_app(a) {
         m_gpu->setFormat(QString("%1%, %2 / %3 GB").arg(f[0].trimmed()).arg(f[1].toDouble() / 1024, 0, 'f', 1).arg(f[2].toDouble() / 1024, 0, 'f', 0));
     });
     connect(&m_smi, &QProcess::errorOccurred, this, [this] { m_smiWorks = false; });
+    m_gpu->setValue(0);
     m_gpu->setFormat("No readings");
     m_gpu->setToolTip("Live readings need an NVIDIA driver (nvidia-smi)");
     m_clock.start();
