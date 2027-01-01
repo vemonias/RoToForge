@@ -61,9 +61,15 @@ void ModelStore::next() {
         const File& f = m_current.files[m_file];
         return m_get.save(f.url, partial() + "/" + f.name, f.sha256);
     }
-    // The model appears complete or not at all.
-    remove(m_current);
-    if (!QDir().rename(partial(), pathOf(m_current))) return emit failed("Could not move the model to " + pathOf(m_current));
+    // The model appears complete or not at all, and an older copy stays until then.
+    const QString old = partial() + "-old";
+    QDir(old).removeRecursively();
+    const bool had = QDir().rename(pathOf(m_current), old);
+    if (!QDir().rename(partial(), pathOf(m_current))) {
+        if (had) QDir().rename(old, pathOf(m_current));
+        return emit failed("Could not move the model to " + pathOf(m_current));
+    }
+    QDir(old).removeRecursively();
     emit installed(pathOf(m_current));
 }
 }  // namespace roto

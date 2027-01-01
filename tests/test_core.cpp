@@ -407,8 +407,36 @@ private slots:
         QCOMPARE(findModels({folder}).size(), 1);
         QCOMPARE(findModels({folder})[0].name, "Big");
         QCOMPARE(QDir(s.pathOf(m)).entryList(QDir::Files).size(), 6);
+        QFile stale(s.pathOf(m) + "/stale");
+        QVERIFY(stale.open(QIODevice::WriteOnly));
+        stale.close();
+        s.install(m);  // over an older copy
+        QTRY_COMPARE(done.size(), 2);
+        QVERIFY(s.isInstalled(m) && !stale.exists());
+        QCOMPARE(QDir(t.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot), QStringList{"models"});
         s.remove(m);
         QVERIFY(!s.isInstalled(m) && findModels({folder}).isEmpty());
+    }
+    void downloadReplacesOrLeavesAlone() {
+        QTemporaryDir t;
+        HttpServer web;
+        web.pages["/f"] = "new";
+        const QString sha = QCryptographicHash::hash("new", QCryptographicHash::Sha256).toHex(), path = t.filePath("f");
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly) && f.write("old") == 3);
+        f.close();
+        Download d;
+        QSignalSpy saved(&d, &Download::saved), bad(&d, &Download::failed);
+        d.save(QUrl(web.url("/f")), path, sha);
+        QTRY_COMPARE(saved.size(), 1);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), QByteArray("new"));
+        f.close();
+        QVERIFY(QDir().mkpath(t.filePath("taken/inside")));  // a folder is in the way, so the last step fails
+        d.save(QUrl(web.url("/f")), t.filePath("taken"), sha);
+        QTRY_COMPARE(bad.size(), 1);
+        QCOMPARE(QDir(t.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name), (QStringList{"f", "taken"}));
+        QVERIFY(QDir(t.filePath("taken/inside")).exists());
     }
     void updateIsFoundAndChecked() {
         QTemporaryDir t;

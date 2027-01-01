@@ -2,6 +2,7 @@
 #include <QCryptographicHash>
 #include <QFile>
 #include <QNetworkReply>
+#include <filesystem>
 #include <memory>
 
 namespace roto {
@@ -60,8 +61,12 @@ void Download::save(const QUrl& url, const QString& path, const QString& sha256)
         if (!job->file.flush()) return void(stop("Could not store the download: "));
         if (job->hash.result().toHex() != sha256.toLatin1()) return emit failed("The download was damaged. Please try again.");
         job->file.close();
-        QFile::remove(path);
-        if (!job->file.rename(path)) return void(stop("Could not store the download: "));
+        std::error_code e;  // unlike QFile, this replaces an older file in one step
+        std::filesystem::rename(job->file.fileName().toStdU16String(), path.toStdU16String(), e);
+        if (e) {
+            job->file.remove();
+            return emit failed("Could not store the download: " + QString::fromStdString(e.message()));
+        }
         emit saved(path);
     });
 }

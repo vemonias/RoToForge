@@ -14,6 +14,7 @@ iconutil -c icns "$work/icon.iconset" -o "$res/icon.icns"
 cp -R "$models"/. "$res/models/"
 cp "$here/THIRD-PARTY.md" "$res/"
 ort=$(dirname "$(find "$build/_deps" -path '*osx-arm64*' -name libonnxruntime.1.dylib | head -1)")
+[ "$ort" != . ] || { echo "ONNX Runtime for Apple silicon is not in $build/_deps" >&2; exit 1; }
 "$(brew --prefix qt)/bin/macdeployqt" "$app" -verbose=1 -libpath="$(brew --prefix)/lib" -libpath="$ort"
 # Homebrew's Qt brings every plugin it has; these two need Qt modules that the app does not use.
 rm -f "$app"/Contents/PlugIns/imageformats/libqpdf.dylib "$app"/Contents/PlugIns/platforminputcontexts/libqtvirtualkeyboardplugin.dylib
