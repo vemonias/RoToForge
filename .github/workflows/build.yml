@@ -110,6 +110,8 @@ jobs:
       - name: Test
         env:
           QT_OPENGL: software  # the runner has no graphics driver
+          MESA_GL_VERSION_OVERRIDE: 3.3COMPAT  # Qt's old software renderer can do 3.3 but only offers 3.0
+          MESA_GLSL_VERSION_OVERRIDE: 330
         run: |
           ctest --test-dir build --output-on-failure
           if ($LASTEXITCODE) {  # Windows test programs do not print to the log by themselves
