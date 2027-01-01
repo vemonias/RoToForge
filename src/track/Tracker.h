@@ -34,7 +34,7 @@ class MotionTracker : public QObject {
 public:
     explicit MotionTracker(FrameCache& cache) : m_cache(cache) { qRegisterMetaType<QVector<QPointF>>(); }
     ~MotionTracker() override { stop(); }
-    void start(const MotionRequest& r);
+    quint64 start(const MotionRequest& r);  // stops any earlier run; returns this run's number
     void cancel() { m_stop = true; }
     void stop();
     bool isRunning() const { return m_running; }
@@ -44,12 +44,13 @@ signals:
     void pointsReady(QString clip, QString layer, int frame, QVector<QPointF> pts);  // tracker points
     void shapeReady(QString clip, QString layer, int frame, QVector<QPointF> pts);   // control points, image space
     void progress(int done, int total);
-    void finished(QString message);  // empty when the whole range was tracked
+    void finished(QString message, quint64 run);  // empty when the whole range was tracked
 
 private:
     void run(MotionRequest r);
     FrameCache& m_cache;
     std::atomic<bool> m_stop{false}, m_running{false}, m_hw{true};
+    quint64 m_run = 0;  // changed only while no thread runs
     std::thread m_thread;
 };
 }  // namespace roto

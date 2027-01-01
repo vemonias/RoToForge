@@ -103,8 +103,9 @@ void MotionTracker::stop() {
     m_stop = true;
     if (m_thread.joinable()) m_thread.join();
 }
-void MotionTracker::start(const MotionRequest& r) {
+quint64 MotionTracker::start(const MotionRequest& r) {
     stop();
+    const quint64 id = ++m_run;
     m_stop = false;
     m_running = true;
     m_thread = std::thread([this, r] {
@@ -112,9 +113,10 @@ void MotionTracker::start(const MotionRequest& r) {
             run(r);
         } catch (const std::exception& e) {
             m_running = false;
-            emit finished(QString::fromUtf8(e.what()));
+            emit finished(QString::fromUtf8(e.what()), m_run);
         }
     });
+    return id;
 }
 
 void MotionTracker::run(MotionRequest r) {
@@ -126,7 +128,7 @@ void MotionTracker::run(MotionRequest r) {
         return g;
     };
     const int li = Clip::indexOf(r.layers, r.layerId);
-    if (li < 0) return;
+    if (li < 0) throw std::runtime_error("The shape to track no longer exists");
     Layer& layer = r.layers[li];
     QString message;
     int done = 0;
@@ -291,6 +293,6 @@ void MotionTracker::run(MotionRequest r) {
         }
     }
     m_running = false;
-    emit finished(m_stop ? QString("Tracking stopped") : message);
+    emit finished(m_stop ? QString("Tracking stopped") : message, m_run);
 }
 }  // namespace roto

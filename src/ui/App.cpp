@@ -93,13 +93,14 @@ App::App(const QString& dataDir, QObject* parent)
     connect(&m_correctionTimer, &QTimer::timeout, this, &App::startCorrection);
 
     connect(&tracker, &MotionTracker::progress, this, [this](int d, int t) { emit progress("Tracking motion", d, t, QString("Frame %1 of %2").arg(d).arg(t)); });
-    connect(&tracker, &MotionTracker::finished, this, [this](QString m) {
+    connect(&tracker, &MotionTracker::finished, this, [this](QString m, quint64 run) {
+        if (run != m_motionRun) return;  // a newer run has replaced it
         if (!m.isEmpty()) emit message(m, false);
         if (m_motionBackTo >= 0 && doc.layer(m_motionRequest.layerId)) {  // second half of a two-way track
             m_motionRequest.end = std::exchange(m_motionBackTo, -1);
             m_motionRequest.layers = doc.clip(m_motionRequest.clipId)->layers;
             m_followAt = -1;
-            tracker.start(m_motionRequest);
+            m_motionRun = tracker.start(m_motionRequest);
             return;
         }
         emit progress({}, 0, 0, {});
@@ -712,8 +713,10 @@ void App::trackMotionBothWays(TrackMethod m, PlanarModel model) {
     if (!c) return;
     const int f = m_frame;
     if (f >= c->outFrame) return trackMotion(m, model, c->inFrame);
+    const quint64 before = m_motionRun;
     trackMotion(m, model, c->outFrame);
-    if (tracker.isRunning() && f > c->inFrame) m_motionBackTo = c->inFrame;
+    // Not isRunning(): a short forward half can be over already. Its finished() arrives after this.
+    if (m_motionRun != before && f > c->inFrame) m_motionBackTo = c->inFrame;
 }
 void App::trackMotion(TrackMethod m, PlanarModel model, int end) {
     auto* c = doc.clip();
@@ -743,7 +746,7 @@ void App::trackMotion(TrackMethod m, PlanarModel model, int end) {
     m_followAt = f;
     m_motionBackTo = -1;
     m_motionRequest = r;
-    tracker.start(r);
+    m_motionRun = tracker.start(r);
     emit progress("Tracking motion", 0, std::abs(end - f), "Preparing");
 }
 void App::setPointFeather(double px) {
