@@ -249,7 +249,7 @@ PreferencesDialog::PreferencesDialog(App& a, const QList<QAction*>& actions, QWi
     auto* cuda = new QPushButton("NVIDIA CUDA...");
     connect(cuda, &QPushButton::clicked, this, [this, &a, provider, listCuda] {
         ModelStore store({ModelStore::cuda()}, a.settings.value("dataDir").toString() + "/cuda");
-        ModelsDialog d(store, "NVIDIA CUDA", "CUDA can be faster than DirectML on an NVIDIA card. It needs a GeForce GTX 16, RTX 20 or newer with a driver of version 580 or newer, and 1.3 GB of disk space. "
+        ModelsDialog d(store, "NVIDIA CUDA", "CUDA can be faster than DirectML on an NVIDIA card. It needs a GeForce GTX 16, RTX 20 or newer with a driver of version 580 or newer, and 2 GB of free disk space, of which it keeps 1.3 GB. "
                        "The files come directly from Microsoft and NVIDIA; by downloading them you accept <a href=\"https://docs.nvidia.com/cuda/eula/index.html\">NVIDIA's license</a>.", this);
         d.exec();
         listCuda();
@@ -265,7 +265,9 @@ PreferencesDialog::PreferencesDialog(App& a, const QList<QAction*>& actions, QWi
     ai->addRow("", more);
     ai->addRow("Run on", provider);
 #ifdef ROTO_DIRECTML
-    ai->addRow("", cuda);
+    // NVIDIA's driver brings nvcuda.dll. Without it CUDA cannot run, so offer the download only to those who have it.
+    if (QFile::exists(qEnvironmentVariable("SystemRoot") + "/System32/nvcuda.dll") || !a.cudaDir().isEmpty()) ai->addRow("", cuda);
+    else cuda->setParent(this), cuda->hide();
 #endif
     ai->addRow("Tracking memory", memory);
     ai->addRow("Model folder", folder);
