@@ -8,6 +8,7 @@
 #include "mask/Shape.h"
 #include "project/ProjectFile.h"
 #include "mask/Check.h"
+#include "ui/ModelStore.h"
 #include "ui/Theme.h"
 
 namespace roto {
@@ -20,6 +21,8 @@ App::App(const QString& dataDir, QObject* parent)
     qRegisterMetaType<roto::MattePtr>();
     settings.setValue("dataDir", dataDir);
     if (!settings.contains("cacheDir")) settings.setValue("cacheDir", dataDir + "/cache");
+    if (settings.value("provider").toString() == "CUDA")
+        if (const QString d = cudaDir(); !d.isEmpty()) useCuda(d);
     recovery = std::make_unique<Recovery>(doc, dataDir + "/recovery");
     recovery->setInterval(settings.value("autosaveSeconds", 60).toInt());
     connect(recovery.get(), &Recovery::saved, this, [this](bool ok, QString e) { if (!ok) emit message("Autosave failed: " + e, true); });
@@ -603,6 +606,11 @@ QStringList App::modelRoots() const {
     if (const QString u = settings.value("modelFolder").toString(); !u.isEmpty()) r.prepend(u);
     return r;
 }
+QString App::cudaDir() const {
+    const QString folder = settings.value("dataDir").toString() + "/cuda";
+    const auto pack = ModelStore::cuda();
+    return ModelStore({pack}, folder).isInstalled(pack) ? folder + "/" + pack.id : QString();
+}
 AiOptions App::aiOptions(bool classic) const {
     AiOptions o;
     const auto models = findModels(modelRoots());
@@ -615,6 +623,11 @@ AiOptions App::aiOptions(bool classic) const {
         if (o.modelDir.isEmpty() && !models.isEmpty()) o.modelDir = models.first().dir;
     }
     o.provider = settings.value("provider", "Auto").toString();
+#ifdef ROTO_DIRECTML
+    // Another library takes a restart; until then, use what the loaded one can do.
+    if (o.provider == "CUDA" && !usingCuda()) o.provider = "Auto";
+    if (o.provider == "DirectML" && usingCuda()) o.provider = "CUDA";
+#endif
     o.memoryFrames = settings.value("memoryFrames", 7).toInt();
     o.cacheDir = settings.value("diskCache", true).toBool() ? settings.value("cacheDir").toString() : QString();
     o.memoryBudget = size_t(settings.value("aiCacheMB", 1024).toInt()) << 20;

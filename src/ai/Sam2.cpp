@@ -211,6 +211,7 @@ public:
                 return;
             } catch (const std::exception& e) {
                 err = e.what();
+                m_problem += QString("%1 could not be used: %2\n").arg(p, err.trimmed());
                 for (Net* n : {&nEnc, &nDec, &nAtt, &nMem, &nPrompt}) *n = Net{};
             }
         }
@@ -219,6 +220,7 @@ public:
 
     QString name() const override { return m_name; }
     QString device() const override { return m_device; }
+    QString problem() const override { return m_problem; }
     std::unique_ptr<ObjectState> newObject() const override { return std::make_unique<State>(); }
     size_t cacheBytes() const override { return m_cache.bytes(); }
     bool needsPixels(const AiFrame& f) const override {
@@ -520,7 +522,7 @@ private:
         return l;
     }
 
-    QString m_name, m_dir, m_device, m_modelKey;
+    QString m_name, m_dir, m_device, m_problem, m_modelKey;
     int S, M, G, m_maxMem, m_maxPtr;
     bool m_batch = false;
     float mean[3], sd[3];
@@ -533,8 +535,12 @@ private:
 QStringList availableProviders() {
     QStringList r;
     const auto have = Ort::GetAvailableProviders();
-    for (auto& p : kProviders)
+    for (auto& p : kProviders) {
+#ifdef ROTO_DIRECTML
+        if (QString(p.label) == "TensorRT") continue;  // the CUDA library names it, but its part is not downloaded
+#endif
         if (std::find(have.begin(), have.end(), p.ort) != have.end()) r << p.label;
+    }
     return r << "CPU";
 }
 std::unique_ptr<SegmentationBackend> createSam2(const AiOptions& o) { return std::make_unique<Sam2>(o); }

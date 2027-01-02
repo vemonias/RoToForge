@@ -102,6 +102,7 @@ public:
     const QMap<int, QString>& suspects(const QString& layerId) const;  // frames to check, with the reason
     void stepSuspect(int direction);
     QStringList modelRoots() const;
+    QString cudaDir() const;  // where CUDA is, if the user has downloaded it
     AiOptions aiOptions(bool classic) const;
     void applyAiSettings();
 

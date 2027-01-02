@@ -43,6 +43,7 @@ public:
     virtual ~SegmentationBackend() = default;
     virtual QString name() const = 0;
     virtual QString device() const = 0;
+    virtual QString problem() const { return {}; }  // why a faster device is not used
     virtual bool needsPixels(const AiFrame&) const { return true; }  // false if features are cached
     virtual void prepare(AiFrame&) const {}  // CPU preprocessing; may run on another thread
     virtual std::unique_ptr<ObjectState> newObject() const = 0;
@@ -64,6 +65,8 @@ public:
 struct ModelEntry { QString dir, name; };
 QVector<ModelEntry> findModels(const QStringList& roots);
 QStringList availableProviders();
+bool useCuda(const QString& dir);  // Windows: take ONNX Runtime from this folder; call it before anything uses the AI
+bool usingCuda();
 std::unique_ptr<SegmentationBackend> createBackend(const AiOptions& o);  // throws on failure
 
 std::unique_ptr<SegmentationBackend> createSam2(const AiOptions& o);
