@@ -9,6 +9,7 @@ New-Item -ItemType Directory $stage, (Join-Path $stage 'models') | Out-Null
 Copy-Item (Join-Path $Build 'rotoforge.exe'), (Join-Path $Build '*.dll') $stage
 Copy-Item -Recurse (Join-Path $Models '*') (Join-Path $stage 'models')
 Copy-Item (Join-Path $PSScriptRoot 'THIRD-PARTY.md') $stage
+foreach ($f in 'LICENSE.txt', 'ThirdPartyNotices.txt') { Copy-Item (Join-Path $Build "_deps\directml-src\$f") (Join-Path $stage "DirectML-$f") }
 windeployqt --release --no-translations --no-compiler-runtime (Join-Path $stage 'rotoforge.exe')
 # Qt brings its own smaller FFmpeg under the same file names. The app needs the full one, so copy that over it.
 cmake "-DSTAGE=$stage" -P (Join-Path $PSScriptRoot 'windows-dlls.cmake')

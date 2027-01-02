@@ -182,7 +182,7 @@ jobs:
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DPKG_CONFIG_EXECUTABLE=C:/deps/ffmpeg/Library/bin/pkg-config.exe
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DROTO_ORT_FLAVOR=directml -DPKG_CONFIG_EXECUTABLE=C:/deps/ffmpeg/Library/bin/pkg-config.exe
       - name: Build
         shell: cmd
         run: |
@@ -207,6 +207,17 @@ jobs:
         with:
           name: model
           path: models
+      - name: Test the AI through DirectML
+        if: env.PACKAGE == 'true'
+        timeout-minutes: 40  # took 10 to 13
+        env:
+          ROTO_TEST_PROVIDER: DirectML (software)  # the runner has no graphics card
+          ROTO_TEST_MODEL: models/sam2.1-tiny-512
+          QTEST_FUNCTION_TIMEOUT: 900000
+        run: |
+          $p = Start-Process -PassThru -Wait -NoNewWindow .\build\test_ai.exe '-o', 'ai.txt,txt', 'segmentAndTrack', 'severalObjectsMatchOneByOne', 'samNetworkPlumbing'
+          Get-Content ai.txt
+          exit $p.ExitCode
       - name: Make the installer
         if: env.PACKAGE == 'true'
         shell: cmd
@@ -288,10 +299,13 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           for ($i = 0; $i -lt 120 -and (-not (Test-Path "$app\THIRD-PARTY.md") -or (Get-Process *setup* -ErrorAction Ignore)); $i++) { Start-Sleep 1 }
           if (-not (Test-Path "$app\THIRD-PARTY.md")) { 'The update did not install'; exit 1 }
-          $p = Start-Process -PassThru "$app\rotoforge.exe" '--self-test', "$PWD\result.txt"
-          if (-not $p.WaitForExit(120000)) { $p.Kill(); 'It did not finish'; exit 1 }
-          Get-Content result.txt
-          if ($p.ExitCode) { "exit code $($p.ExitCode)"; exit 1 }
+          for ($i = 1; $i -le 15; $i++) {  # a crash on one start in three has passed here before
+            $p = Start-Process -PassThru "$app\rotoforge.exe" '--self-test', "$PWD\result.txt"
+            $null = $p.Handle  # without this the exit code is lost
+            if (-not $p.WaitForExit(30000)) { $p.Kill(); "Start $i did not finish"; exit 1 }  # normally a second or two
+            if ($p.ExitCode -or $i -eq 15) { Get-Content result.txt }
+            if ($p.ExitCode) { "start ${i}: exit code $($p.ExitCode)"; exit 1 }
+          }
           Start-Process -Wait "$app\unins000.exe" '/VERYSILENT'
           if (Test-Path "$app\rotoforge.exe") { 'Uninstalling left the app behind'; exit 1 }
 
@@ -310,6 +324,12 @@ jobs:
           merge-multiple: true
       - run: |
           packaging/release-notes.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" > notes.md
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "RotoForge $GITHUB_REF_NAME" --notes-file notes.md RotoForge-*
+          export GH_REPO=$GITHUB_REPOSITORY
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then  # made on GitHub's release page, together with the tag
+            gh release upload "$GITHUB_REF_NAME" --clobber RotoForge-*
+            gh release edit "$GITHUB_REF_NAME" --title "RotoForge $GITHUB_REF_NAME" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "RotoForge $GITHUB_REF_NAME" --notes-file notes.md RotoForge-*
+          fi
         env:
           GH_TOKEN: ${{ github.token }}

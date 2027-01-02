@@ -12,12 +12,16 @@
 #include <QDateTime>
 #include <array>
 #include <opencv2/imgproc.hpp>
+#include <mutex>
 #include <thread>
 #include "ai/Backend.h"
 #include "core/Lru.h"
 #include "mask/Render.h"
 
 namespace roto {
+#ifdef ROTO_DIRECTML
+void useSoftwareDirectML(Ort::SessionOptions& o);  // SoftwareGpu.cpp
+#endif
 namespace {
 
 constexpr float kFieldPerLogit = 12.f;  // logit 0 is the boundary (128); +-10 saturates
@@ -53,10 +57,17 @@ Ort::SessionOptions makeOptions(const QString& provider, const QString& cacheDir
         c.cudnn_conv_algo_search = OrtCudnnConvAlgoSearchHeuristic;
         c.do_copy_in_default_stream = 1;
         o.AppendExecutionProvider_CUDA(c);
-    } else if (provider == "DirectML") {
+    } else if (provider.startsWith("DirectML")) {
         o.DisableMemPattern();  // DirectML requires both of these
         o.SetExecutionMode(ORT_SEQUENTIAL);
-        o.AppendExecutionProvider("DML", {{"device_id", "0"}});
+#ifdef ROTO_DIRECTML
+        if (provider == "DirectML (software)") {  // for tests; never offered to the user
+            useSoftwareDirectML(o);
+            return o;
+        }
+#endif
+        // By preference, not by number: on a laptop with two GPUs the first one is usually the slow one.
+        o.AppendExecutionProvider("DML", {{"performance_preference", "high_performance"}, {"device_filter", "gpu"}});
     } else if (provider == "MIGraphX") {
         OrtMIGraphXProviderOptions m{};
         o.AppendExecutionProvider_MIGraphX(m);
@@ -185,6 +196,9 @@ public:
         const QFileInfo enc(m_dir + "/encoder.onnx");
         m_modelKey = m_name + "|" + QString::number(S) + "|" + QString::number(enc.size()) + enc.lastModified().toString(Qt::ISODate);
 
+        // Two threads that look for a DirectML device at the same time corrupt memory inside ONNX Runtime.
+        static std::mutex oneAtATime;
+        const std::lock_guard lock(oneAtATime);
         QStringList tryOrder;
         if (o.provider == "Auto") tryOrder = availableProviders();
         else tryOrder = {o.provider, "CPU"};
@@ -192,9 +206,10 @@ public:
         for (const QString& p : tryOrder) {
             try {
                 load(makeOptions(p, o.cacheDir));
+                if (p != "CPU") tryOut();
                 m_device = p;
                 return;
-            } catch (const Ort::Exception& e) {
+            } catch (const std::exception& e) {
                 err = e.what();
                 for (Net* n : {&nEnc, &nDec, &nAtt, &nMem, &nPrompt}) *n = Net{};
             }
@@ -391,6 +406,21 @@ private:
         }
     }
 
+    // Runs every network once, with as many memories as tracking one object normally builds up. A GPU may accept
+    // the model and still fail to run it, for lack of memory for example; now there is still time to use another device.
+    void tryOut() {
+        const auto feat = encode(std::vector<float>(size_t(3) * S * S));
+        Memory mem;
+        float score;
+        const cv::Mat logits = referenceFromMask(*feat, cv::Mat(M, M, CV_8U, cv::Scalar(255)), mem, score);
+        mem.spatial = encodeMemory(*feat, logits, score, true);
+        State st;
+        AiFrame f;
+        f.index = f.frameCount = m_maxPtr;
+        for (int i = 0; i < f.index; ++i) (i ? st.recent : st.cond)[i] = mem;
+        std::vector<cv::Mat> out(1);
+        trackGroup(f, *feat, {&st}, {references(st, f, 1)}, {0}, out);
+    }
     void load(const Ort::SessionOptions& o) {
         nEnc.load(m_dir + "/encoder.onnx", o);
         nDec.load(m_dir + "/decoder.onnx", o);
@@ -400,6 +430,18 @@ private:
     }
     QString key(const AiFrame& f) const { return m_modelKey + "|" + f.source + "|" + QString::number(f.index); }
 
+    FeaturesPtr encode(const std::vector<float>& input) {
+        std::vector<Ort::Value> in;
+        in.push_back(tensor(input.data(), input.size(), {1, 3, S, S}));
+        const auto out = nEnc.run(in);
+        auto v = std::make_shared<Features>();
+        std::vector<float>* dst[] = {&v->s0, &v->s1, &v->vision, &v->nomem};
+        for (int i = 0; i < 4; ++i) {
+            const float* d = out[i].GetTensorData<float>();
+            dst[i]->assign(d, d + out[i].GetTensorTypeAndShapeInfo().GetElementCount());
+        }
+        return v;
+    }
     FeaturesPtr features(const AiFrame& f) {
         const QString k = key(f);
         if (auto c = m_cache.get(k)) return *c;
@@ -409,17 +451,8 @@ private:
             AiFrame p = f;
             prepare(p);
             if (!p.input) throw std::runtime_error("The frame could not be read");
-            std::vector<Ort::Value> in;
-            in.push_back(tensor(p.input->data(), p.input->size(), {1, 3, S, S}));
-            const auto out = nEnc.run(in);
-            auto v = std::make_shared<Features>();
-            std::vector<float>* dst[] = {&v->s0, &v->s1, &v->vision, &v->nomem};
-            for (int i = 0; i < 4; ++i) {
-                const float* d = out[i].GetTensorData<float>();
-                dst[i]->assign(d, d + out[i].GetTensorTypeAndShapeInfo().GetElementCount());
-            }
-            m_disk.store(k, *v);
-            r = v;
+            r = encode(*p.input);
+            m_disk.store(k, *r);
         }
         m_cache.put(k, r, r->bytes());
         return r;

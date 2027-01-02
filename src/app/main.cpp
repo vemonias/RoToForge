@@ -28,6 +28,7 @@ static int selfTest(const QString& report, const QString& dir, const QString& up
             ok = false;
         }
         out.write(QString("%1: %2\n").arg(what, r).toUtf8());
+        out.flush();  // so that it is there even if the next check crashes
     };
     check("OpenGL 3.3", [] { return roto::Viewer::openGlWorks() ? "yes" : throw std::runtime_error("not available"); });
     check("AI engine", [&] {

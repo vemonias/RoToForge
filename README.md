@@ -19,7 +19,7 @@ The installers hold everything the app needs, the AI model included.
 
 The warnings appear because the packages are not signed with a paid developer certificate.
 
-**To make them:** run the "Build and test" workflow by hand (Actions, Build and test, Run workflow) and download the `installer-…` files at the bottom of the finished run. Pushing a tag such as `v0.1.0` also puts them in a draft release; first set the same version in `CMakeLists.txt` and write what is new in `CHANGELOG.md`. The release shows that text with install steps below it. Each installer is tried on a clean machine with `rotoforge --self-test result.txt`.
+**To make them:** run the "Build and test" workflow by hand (Actions, Build and test, Run workflow) and download the `installer-…` files at the bottom of the finished run. Pushing a tag such as `v0.1.0` also puts them in a draft release, or in the release you made for that tag on GitHub, whose text it replaces; first set the same version in `CMakeLists.txt` and write what is new in `CHANGELOG.md`. The release shows that text with install steps below it. Each installer is tried on a clean machine with `rotoforge --self-test result.txt`.
 
 **Updates:** the installed app asks GitHub once a day whether a newer release is published, and installs it when you choose **Update now**. Help, Check for updates does the same by hand; Preferences, General turns the daily look off. Nothing about you or your work is sent. Drafts and pre-releases are not offered. **The repository must be public for this to work.** If the code stays private, publish the releases in a separate public repository and build with `-DROTO_UPDATE_REPO=owner/name`. The download is compared with the checksum GitHub publishes; without signing certificates, whoever can publish releases in that repository decides what users install.
 
@@ -58,7 +58,7 @@ ONNX Runtime comes in several builds. Choose with `-DROTO_ORT_FLAVOR=`:
 |---|---|
 | `cpu` (default) | CPU; also CoreML on macOS |
 | `cuda` | NVIDIA through CUDA or TensorRT |
-| `directml` | Any DirectX 12 GPU on Windows (NVIDIA, AMD, Intel) |
+| `directml` | Any DirectX 12 GPU on Windows (NVIDIA, AMD, Intel). The Windows installer uses this one; the Linux installer is `cpu` |
 
 For AMD on Linux, point `-DONNXRUNTIME_ROOT=` at a MIGraphX build of ONNX Runtime.
 
@@ -164,7 +164,7 @@ Every push is built and tested on Linux, Windows and macOS (`.github/workflows/b
 
 Not tested yet, for lack of the hardware:
 
-- AI on a GPU: CUDA, TensorRT, DirectML, CoreML and MIGraphX.
+- AI on a GPU: CUDA, TensorRT, DirectML, CoreML and MIGraphX. The build runs SAM 2 through DirectML, but on a software GPU.
 - Video decoding and encoding on a GPU. If the GPU rejects a clip, the app continues on the CPU.
 - The speed of mattes rendered with OpenCL (Preferences, Performance; off by default). The result matches the CPU's on a software OpenCL device.
 - Sound on Windows and macOS. On Linux it stayed within about 30 ms of the picture on a virtual sound device.

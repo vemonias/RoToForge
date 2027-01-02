@@ -3,7 +3,12 @@
 #   -DROTO_ORT_FLAVOR=cpu|cuda|directml
 set(ONNXRUNTIME_ROOT "" CACHE PATH "Unpacked ONNX Runtime release")
 set(ROTO_ORT_FLAVOR "cpu" CACHE STRING "ONNX Runtime package to download: cpu, cuda, directml")
-set(ROTO_ORT_VERSION "1.32.0" CACHE STRING "ONNX Runtime version to download")
+if(ROTO_ORT_FLAVOR STREQUAL "directml")
+  set(_version 1.24.4)  # the last one Microsoft published for DirectML
+else()
+  set(_version 1.32.0)
+endif()
+set(ROTO_ORT_VERSION "${_version}" CACHE STRING "ONNX Runtime version to download")
 
 add_library(onnxruntime_ext SHARED IMPORTED GLOBAL)
 if(ONNXRUNTIME_ROOT)
@@ -71,3 +76,15 @@ else()
     IMPORTED_SONAME libonnxruntime.so.1)
 endif()
 file(GLOB ORT_RUNTIME_FILES "${_lib}/*.dll" "${_lib}/*.so*" "${_lib}/*.dylib")
+if(WIN32 AND ROTO_ORT_FLAVOR STREQUAL "directml" AND NOT ONNXRUNTIME_ROOT)
+  # The DirectML that comes with Windows is often too old for ONNX Runtime, so the app brings this one.
+  FetchContent_Declare(directml URL
+    "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg"
+    DOWNLOAD_NAME directml.zip)
+  FetchContent_MakeAvailable(directml)
+  set(_dml "${directml_SOURCE_DIR}/bin/${_arch}-win")
+  list(APPEND ORT_RUNTIME_FILES "${_dml}/DirectML.dll")
+  target_compile_definitions(onnxruntime_ext INTERFACE ROTO_DIRECTML)
+  target_include_directories(onnxruntime_ext BEFORE INTERFACE "${directml_SOURCE_DIR}/include")
+  target_link_libraries(onnxruntime_ext INTERFACE "${_dml}/DirectML.lib" d3d12 dxgi)
+endif()
